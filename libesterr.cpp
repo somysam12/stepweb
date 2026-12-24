@@ -37,13 +37,7 @@ static bool g_espHealth     = false;
 static bool g_espName       = false;
 static bool g_espHead       = false;
 static bool g_espAlert      = false;
-static bool g_espWeapon     = false;
-static bool g_espGrenade    = false;
-static bool g_espVehicle    = false;
-static bool g_espItems      = false;
-static bool g_espLootbox    = false;
 static bool g_ignoreAi      = false;
-static bool g_espWeaponIcon = false;
 
 // Memory hack flags (SettingMemory codes)
 static bool g_lessRecoil    = false;
@@ -61,28 +55,16 @@ static int  g_aimWhen       = 0;
 static int  g_aimBy         = 0;
 static bool g_touchAim      = false;
 static bool g_ignoreBot     = false;
-static bool g_prediction    = false;
 
 // Sliders
 static int   g_range        = 300;
 static float g_distance     = 300.0f;
-static int   g_recoil       = 0;
-static int   g_recoil2      = 0;
-static int   g_recoil3      = 0;
 static float g_bulletSpeed  = 0.0f;
 static float g_aimSpeed     = 100.0f;
 static float g_smoothness   = 1.0f;
-static int   g_touchSize    = 100;
-static int   g_touchX       = 0;
-static int   g_touchY       = 0;
 static float g_radarSize    = 100.0f;
 static int   g_screenW      = 1080;
 static int   g_screenH      = 2400;
-
-// Skin codes
-static int g_skinClothes    = 0;
-static int g_skinBag        = 0;
-static int g_skinHelmet     = 0;
 
 // Socket server thread
 
@@ -105,34 +87,14 @@ static void buildRequest() {
     o.aimingDist   = (int)g_distance;
     o.aimingSpeed  = (int)g_aimSpeed;
     o.touchSpeed   = 100;
-    o.recCompe     = g_recoil;
-    o.recCompe1    = g_recoil2;
-    o.recCompe2    = g_recoil3;
-    o.aimBullet    = 0;
     o.ignoreAi     = g_ignoreAi;
     o.Smoothing    = g_smoothness;
-    o.InputInversion = false;
-    o.touchSize    = g_touchSize;
-    o.touchX       = g_touchX;
-    o.touchY       = g_touchY;
-    o.prediction   = g_prediction;
 
     OtherFeature& f = g_req.otherFeature;
     f.LessRecoil      = g_lessRecoil;
     f.SmallCrosshair  = g_smallCrosshair;
     f.Aimbot          = g_aimbot;
     f.WideView        = g_wideView;
-    f.ShowDamage      = false;
-    f.clothes         = g_skinClothes;
-    f.bag             = g_skinBag;
-    f.helmet          = g_skinHelmet;
-    f.FastSwitchWeapon= false;
-    f.InstantHit      = false;
-    f.FastShootInterval = false;
-    f.ZeroRecoil      = false;
-    f.HitX            = false;
-    f.NoShake         = false;
-    f.TurboV90        = false;
 }
 
 static void* socketThread(void*) {
@@ -233,13 +195,7 @@ Java_com_zero_esterfucks_OverlayService_SettingValue(JNIEnv*, jclass, jint code,
         case 7:  g_espName       = v; break;
         case 8:  g_espHead       = v; break;
         case 9:  g_espAlert      = v; break;
-        case 10: g_espWeapon     = v; break;
-        case 11: g_espGrenade    = v; break;
-        case 12: g_espVehicle    = v; break;
-        case 13: g_espItems      = v; break;
-        case 14: g_espLootbox    = v; break;
         case 15: g_ignoreAi      = v; break;
-        case 16: g_espWeaponIcon = v; break;
     }
 }
 
@@ -264,26 +220,7 @@ Java_com_zero_esterfucks_OverlayService_SettingAim(JNIEnv*, jclass, jint code, j
         case 1: g_aimOpen    = v; break;
         case 2: g_touchAim   = v; break;
         case 3: g_ignoreBot  = v; break;
-        case 4: g_prediction = v; break;
     }
-}
-
-// SkinHack: outfit skin code (0=off, 1-34)
-JNIEXPORT void JNICALL
-Java_com_zero_esterfucks_OverlayService_SkinHack(JNIEnv*, jclass, jint code) {
-    g_skinClothes = code;
-}
-
-// Skinbag: bag skin (0-5)
-JNIEXPORT void JNICALL
-Java_com_zero_esterfucks_OverlayService_Skinbag(JNIEnv*, jclass, jint code) {
-    g_skinBag = code;
-}
-
-// Skinhelmet: helmet skin (0-5)
-JNIEXPORT void JNICALL
-Java_com_zero_esterfucks_OverlayService_Skinhelmet(JNIEnv*, jclass, jint code) {
-    g_skinHelmet = code;
 }
 
 JNIEXPORT void JNICALL
@@ -302,21 +239,6 @@ Java_com_zero_esterfucks_OverlayService_distances(JNIEnv*, jclass, jfloat val) {
 }
 
 JNIEXPORT void JNICALL
-Java_com_zero_esterfucks_OverlayService_recoil(JNIEnv*, jclass, jint val) {
-    g_recoil = val;
-}
-
-JNIEXPORT void JNICALL
-Java_com_zero_esterfucks_OverlayService_recoil2(JNIEnv*, jclass, jint val) {
-    g_recoil2 = val;
-}
-
-JNIEXPORT void JNICALL
-Java_com_zero_esterfucks_OverlayService_recoil3(JNIEnv*, jclass, jint val) {
-    g_recoil3 = val;
-}
-
-JNIEXPORT void JNICALL
 Java_com_zero_esterfucks_OverlayService_AimingSpeed(JNIEnv*, jclass, jfloat val) {
     g_aimSpeed = val;
 }
@@ -324,21 +246,6 @@ Java_com_zero_esterfucks_OverlayService_AimingSpeed(JNIEnv*, jclass, jfloat val)
 JNIEXPORT void JNICALL
 Java_com_zero_esterfucks_OverlayService_Smoothness(JNIEnv*, jclass, jfloat val) {
     g_smoothness = val;
-}
-
-JNIEXPORT void JNICALL
-Java_com_zero_esterfucks_OverlayService_TouchSize(JNIEnv*, jclass, jint val) {
-    g_touchSize = val;
-}
-
-JNIEXPORT void JNICALL
-Java_com_zero_esterfucks_OverlayService_TouchPosX(JNIEnv*, jclass, jint val) {
-    g_touchX = val;
-}
-
-JNIEXPORT void JNICALL
-Java_com_zero_esterfucks_OverlayService_TouchPosY(JNIEnv*, jclass, jint val) {
-    g_touchY = val;
 }
 
 JNIEXPORT void JNICALL
