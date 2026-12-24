@@ -6,7 +6,7 @@
  * process means ALL memory reads are self-reads — process_vm_readv(getpid(), ...)
  * always succeeds with no ptrace / Yama restriction.
  *
- * Socket role: CLIENT — connects to the \0XARG server in libesterr.so (host process).
+ * Socket role: CLIENT — connects to the \0ESTER server in libesterr.so (host process).
  * Protocol: receive length-prefixed Request, build Response from game memory, send it.
  */
 
@@ -14,7 +14,6 @@
 #include "INCLUDE/CameraView.h"
 #include "INCLUDE/Offsets2.h"
 #include "INCLUDE/Offsets.h"
-#include "INCLUDE/AimTouch.hpp"
 
 #include <pthread.h>
 #include <atomic>
@@ -51,8 +50,8 @@ static void grso_log(const char* fmt, ...) {
     fclose(f);
 }
 
-// ── Socket client (connects to libesterr.so server on \0XARG) ──────────────────
-#define GRSO_SOCKET_NAME "XARG"   // abstract socket, prepend \0
+// ── Socket client (connects to libesterr.so server on \0ESTER) ──────────────────
+#define GRSO_SOCKET_NAME "ESTER"   // abstract socket, prepend \0
 static int g_sock = -1;
 
 static bool grso_connect() {
@@ -62,9 +61,9 @@ static bool grso_connect() {
     memset(&addr, 0, sizeof(addr));
     addr.sun_family = AF_UNIX;
     addr.sun_path[0] = '\0';
-    memcpy(addr.sun_path + 1, GRSO_SOCKET_NAME, 4); // "XARG"
-    // addrlen = sizeof(sa_family_t) + 1 (\0) + 4 (XARG) = 2 + 5 = 7
-    if (connect(g_sock, (struct sockaddr*)&addr, 7) == 0)
+    memcpy(addr.sun_path + 1, GRSO_SOCKET_NAME, 5); // "ESTER"
+    // addrlen = sizeof(sa_family_t) + 1 (\0) + 5 (ESTER) = 2 + 1 + 5 = 8
+    if (connect(g_sock, (struct sockaddr*)&addr, 8) == 0)
         return true;
     close(g_sock);
     g_sock = -1;
@@ -350,10 +349,10 @@ static void* grsoThreadFunc(void*) {
             sleep(1);
         }
         for (int r = 0; !grso_connect(); r++) {
-            if (r % 30 == 0) grso_log("connect to \\0XARG failed (attempt %d), retrying", r + 1);
+            if (r % 30 == 0) grso_log("connect to \\0ESTER failed (attempt %d), retrying", r + 1);
             sleep(1);
         }
-        grso_log("connected to \\0XARG server");
+        grso_log("connected to \\0ESTER server");
         grso_log("base=0x%lx  GNames=0x%lx  GWorld=0x%lx",
                  (unsigned long)base,
                  (unsigned long)OffsetsGame::GNames,
