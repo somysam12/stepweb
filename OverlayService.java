@@ -104,6 +104,7 @@ public class OverlayService extends Service {
     public static native void Skinbag(int code);
     public static native void Skinhelmet(int code);
     public static native void Range(int val);
+    public static native void Target(int val);
     public static native void distances(float val);
     public static native void recoil(int val);
     public static native void recoil2(int val);
@@ -146,6 +147,9 @@ public class OverlayService extends Service {
         // Visual flags, set from the menu and restored from prefs on startup
         boolean showLine, showBox, showSkel, showDist, showHealth, showName;
         boolean showHeadDot, showAlert, showCounter;
+        // Aim FOV circle (screen centre, radius = aim range in px)
+        volatile boolean aimOn, showFov;
+        volatile float   fovR = 300f;
 
         private static final float COUNT_RADIUS_M = 300f;
         private static final int   COL_ENEMY_VIS = Color.GREEN;
@@ -166,6 +170,7 @@ public class OverlayService extends Service {
         private final Paint pCounter;
         private final Paint pSep;
         private final Paint pDot     = mk(Color.RED, 0f, true);
+        private final Paint pFov     = mk(Color.argb(140, 255, 255, 255), 1.2f, false);
 
         ESPView(Context c) {
             super(c);
@@ -214,34 +219,33 @@ public class OverlayService extends Service {
             int count = getPlayerCount();
             int enemies = 0, bots = 0;
             float[][] arrows = new float[count][];
+            boolean[] arrowBot = new boolean[count];
             int arrowCount = 0;
 
             for (int i = 0; i < count; i++) {
                 float[] head = getHeadPos(i);
                 float[] root = getRootPos(i);
                 if (head == null || root == null) continue;
-                float dist   = getPlayerDistance(i);
-                boolean bot  = isPlayerBot(i);
-                boolean knock= isPlayerKnocked(i);
-                boolean vis  = isPlayerVisible(i);
+                float dist    = getPlayerDistance(i);
+                boolean bot   = isPlayerBot(i);
+                boolean knock = isPlayerKnocked(i);
+                boolean vis   = isPlayerVisible(i);
                 boolean inRadius = dist <= COUNT_RADIUS_M;
                 if (inRadius) { if (bot) bots++; else enemies++; }
 
-                // Edge arrow for each enemy in range (not bots, not knocked)
-                if (showAlert && inRadius && !bot && !knock) {
-                    float[] dir = getPlayerViewDir(i);
-                    if (dir != null && arrowCount < arrows.length) arrows[arrowCount++] = dir;
-                }
-
-                // Behind the camera: nothing to draw on the body
-                if (getPlayerDepth(i) <= 1f) continue;
-
                 float hx = head[0], hy = head[1], rx = root[0], ry = root[1];
                 float bh = Math.abs(ry - hy);
-                if (bh < 2f) continue;
                 float bw = bh / 2.5f;
                 float top = Math.min(hy, ry), bottom = Math.max(hy, ry);
-                if (hx + bw / 2 < 0 || hx - bw / 2 > sw || bottom < 0 || top > sh) continue;
+                boolean onBody = getPlayerDepth(i) > 1f && bh >= 2f
+                    && !(hx + bw / 2 < 0 || hx - bw / 2 > sw || bottom < 0 || top > sh);
+
+                // Edge arrow for each in-range player whose body is off-screen (enemy red, bot white)
+                if (showAlert && inRadius && !knock && !onBody && arrowCount < arrows.length) {
+                    float[] dir = getPlayerViewDir(i);
+                    if (dir != null) { arrowBot[arrowCount] = bot; arrows[arrowCount++] = dir; }
+                }
+                if (!onBody) continue;
 
                 int col = lineColor(bot, vis);
                 if (showLine) {
@@ -280,15 +284,18 @@ public class OverlayService extends Service {
                     c.drawText(String.format("%.0f M", dist), rx, bottom + Math.max(bh * 0.06f, 4f * density) + ts, pText);
             }
 
+            if (aimOn && showFov && fovR > 0f)
+                c.drawCircle(sw / 2f, sh / 2f, fovR, pFov);
             if (showAlert)
-                for (int k = 0; k < arrowCount; k++) drawEdgeArrow(c, arrows[k], density);
+                for (int k = 0; k < arrowCount; k++) drawEdgeArrow(c, arrows[k], arrowBot[k], density);
             if (showCounter)
                 drawCounter(c, enemies, bots, density, pillCy, pillH);
             postInvalidateDelayed(16);
         }
 
         // Arrow on a rectangle inset from the screen edges, pointing toward the enemy's direction
-        private void drawEdgeArrow(Canvas c, float[] d, float density) {
+        private void drawEdgeArrow(Canvas c, float[] d, boolean bot, float density) {
+            pArrow.setColor(bot ? Color.WHITE : Color.RED);
             float ex = d[0], ey = -d[1];          // camera right = +x, camera up = screen -y
             float cx = getWidth() / 2f, cy = getHeight() / 2f;
             float hx = cx - 48f * density, hy = cy - 48f * density;
@@ -489,6 +496,7 @@ public class OverlayService extends Service {
     }
 
     @Override public void onDestroy() {
+        uiH.removeCallbacks(statusTick);
         ZKLog.log("onDestroy() — service being killed");
         watchdogRunning = false;
         stopHack();
@@ -583,225 +591,368 @@ public class OverlayService extends Service {
         return iv;
     }
 
+    // ── Menu theme ───────────────────────────────────────────────────────────
+    private static final int C_BG     = 0xF2101217;
+    private static final int C_PANEL  = 0xFF14161D;
+    private static final int C_CARD   = 0xFF1B1E27;
+    private static final int C_ACCENT = 0xFFFF4D1A;
+    private static final int C_TEXT   = 0xFFEDEDED;
+    private static final int C_SUB    = 0xFF8A8F9C;
+    private static final int C_TRACK  = 0xFF2C3040;
+    private static final int C_OK     = 0xFF3DDC84;
+
+    interface Cb { void run(int v); }
+    interface Bool { void run(boolean on); }
+
+    private TextView statusTv;
+    private final android.os.Handler uiH =
+        new android.os.Handler(android.os.Looper.getMainLooper());
+    private final Runnable statusTick = new Runnable() {
+        @Override public void run() {
+            if (statusTv != null) {
+                boolean ok = false;
+                try { ok = isConnected(); } catch (Throwable t) { ok = false; }
+                statusTv.setText(ok ? "\u25CF Game connected" : "\u25CF Waiting for game");
+                statusTv.setTextColor(ok ? C_OK : C_SUB);
+            }
+            uiH.postDelayed(this, 1000);
+        }
+    };
+
     private View buildMenuPanel() {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(0xEE0A0A0A);
-        root.setMinimumWidth(dp(280));
+        root.setBackground(roundFill(C_BG, dp(18), 0x40FF4D1A));
+        root.setPadding(dp(12), dp(10), dp(12), dp(12));
+        root.setMinimumWidth(dp(300));
 
-        // ── Header row ───────────────────────────────────────────────────
+        // ── Header: logo, title + live status, EXIT, collapse ──────────────
         LinearLayout header = new LinearLayout(this);
         header.setOrientation(LinearLayout.HORIZONTAL);
-        header.setBackgroundColor(0xFF1A1A1A);
-        header.setPadding(dp(10), dp(6), dp(10), dp(6));
         header.setGravity(Gravity.CENTER_VERTICAL);
 
-        TextView title = new TextView(this);
-        title.setText("ZeroKill");
-        title.setTextColor(0xFFFF4500);
-        title.setTextSize(14);
-        title.setTypeface(null, Typeface.BOLD);
-        LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(0,
-            ViewGroup.LayoutParams.WRAP_CONTENT, 1);
-        title.setLayoutParams(tp);
+        ImageView logo = new ImageView(this);
+        logo.setImageResource(R.drawable.zk_menu_icon);
+        logo.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        header.addView(logo, new LinearLayout.LayoutParams(dp(34), dp(34)));
 
-        // X button — collapses to icon
-        TextView btnClose = new TextView(this);
-        btnClose.setText("  ✕  ");
-        btnClose.setTextColor(Color.WHITE);
-        btnClose.setTextSize(14);
-        btnClose.setOnClickListener(v -> {
+        LinearLayout titleBox = new LinearLayout(this);
+        titleBox.setOrientation(LinearLayout.VERTICAL);
+        titleBox.setPadding(dp(8), 0, 0, 0);
+        titleBox.addView(text("ZEROKILL", 15, C_TEXT, true));
+        statusTv = text("\u25CF Waiting for game", 10, C_SUB, false);
+        titleBox.addView(statusTv);
+        header.addView(titleBox, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView btnExit = chip("EXIT", 0x33FF4D1A, C_ACCENT);
+        btnExit.setOnClickListener(v -> stopSelf());
+        header.addView(btnExit);
+
+        TextView btnMin = chip("\u2014", C_CARD, C_TEXT);
+        btnMin.setOnClickListener(v -> {
             menuPanel.setVisibility(View.GONE);
             iconView.setVisibility(View.VISIBLE);
         });
-
-        // Exit button — kills service
-        TextView btnExit = new TextView(this);
-        btnExit.setText("  EXIT  ");
-        btnExit.setTextColor(0xFFFF4500);
-        btnExit.setTextSize(11);
-        btnExit.setOnClickListener(v -> stopSelf());
-
-        header.addView(title);
-        header.addView(btnExit);
-        header.addView(btnClose);
+        LinearLayout.LayoutParams mp = new LinearLayout.LayoutParams(dp(34), dp(28));
+        mp.leftMargin = dp(6);
+        header.addView(btnMin, mp);
         root.addView(header);
 
-        // ── Tab nav ───────────────────────────────────────────────────────
-        String[] tabNames = {"Visual", "Memory"};
-        LinearLayout navRow = new LinearLayout(this);
-        navRow.setOrientation(LinearLayout.HORIZONTAL);
-        navRow.setBackgroundColor(0xFF111111);
+        // ── Segmented tab bar ─────────────────────────────────────────────
+        final String[] names = {"Visual", "Aim", "Memory"};
+        LinearLayout tabBar = new LinearLayout(this);
+        tabBar.setBackground(roundFill(C_PANEL, dp(12), 0));
+        tabBar.setPadding(dp(3), dp(3), dp(3), dp(3));
 
-        LinearLayout[] tabContents = {
-            buildVisualTab(),
-            buildMemoryTab()
-        };
-        // scroll wrap
-        final int nTabs = tabNames.length;
-        ScrollView[] scrolls = new ScrollView[nTabs];
-        LinearLayout contentHolder = new LinearLayout(this);
-        contentHolder.setOrientation(LinearLayout.VERTICAL);
-
-        for (int i = 0; i < nTabs; i++) {
-            ScrollView sv = new ScrollView(this);
-            sv.addView(tabContents[i]);
-            sv.setVisibility(i == 0 ? View.VISIBLE : View.GONE);
-            scrolls[i] = sv;
-            contentHolder.addView(sv);
-        }
-
-        TextView[] navBtns = new TextView[nTabs];
-        for (int i = 0; i < nTabs; i++) {
+        final ScrollView[] pages = new ScrollView[names.length];
+        final TextView[]   tabs  = new TextView[names.length];
+        FrameLayout body = new FrameLayout(this);
+        for (int i = 0; i < names.length; i++) {
             final int idx = i;
-            TextView nb = new TextView(this);
-            nb.setText(tabNames[i]);
-            nb.setTextColor(i == 0 ? 0xFFFF4500 : 0xFFAAAAAA);
-            nb.setTextSize(11);
-            nb.setGravity(Gravity.CENTER);
-            nb.setPadding(dp(6), dp(8), dp(6), dp(8));
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0,
-                ViewGroup.LayoutParams.WRAP_CONTENT, 1);
-            nb.setLayoutParams(lp);
-            nb.setOnClickListener(v -> {
-                for (int j = 0; j < nTabs; j++) {
-                    scrolls[j].setVisibility(j == idx ? View.VISIBLE : View.GONE);
-                    navBtns[j].setTextColor(j == idx ? 0xFFFF4500 : 0xFFAAAAAA);
+            ScrollView sv = new ScrollView(this);
+            sv.setVerticalScrollBarEnabled(false);
+            sv.addView(i == 0 ? buildVisualTab() : i == 1 ? buildAimTab() : buildMemoryTab());
+            sv.setVisibility(i == 0 ? View.VISIBLE : View.GONE);
+            body.addView(sv, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(380)));
+            pages[i] = sv;
+
+            TextView t = text(names[i], 12, C_SUB, true);
+            t.setGravity(Gravity.CENTER);
+            t.setPadding(0, dp(7), 0, dp(7));
+            t.setOnClickListener(v -> {
+                for (int j = 0; j < names.length; j++) {
+                    pages[j].setVisibility(j == idx ? View.VISIBLE : View.GONE);
+                    styleTab(tabs[j], j == idx);
                 }
             });
-            navBtns[i] = nb;
-            navRow.addView(nb);
+            tabs[i] = t;
+            styleTab(t, i == 0);
+            tabBar.addView(t, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         }
+        LinearLayout.LayoutParams tbp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        tbp.topMargin = dp(10);
+        root.addView(tabBar, tbp);
+        root.addView(body, new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        root.addView(navRow);
-        root.addView(contentHolder);
+        uiH.post(statusTick);
         return root;
     }
 
     // ── Tab contents ─────────────────────────────────────────────────────────
 
     private LinearLayout buildVisualTab() {
-        LinearLayout ll = tabLayout();
-        addChk(ll, "ESP Line",      "isline",     2,  false);
-        addChk(ll, "Box ESP",       "isBox",      3,  false);
-        addChk(ll, "Skeleton",      "isskeleton", 4,  false);
-        addChk(ll, "Distance",      "isdistance", 5,  false);
-        addChk(ll, "Health Bar",    "ishealth",   6,  false);
-        addChk(ll, "Name Tag",      "isName",     7,  false);
-        addChk(ll, "Head Dot",      "ishead",     8,  false);
-        addChk(ll, "Alert Arrow",   "isalert",    9,  false);
-        addChk(ll, "Enemy Counter", "iscounter",  20, false);
-        return ll;
+        LinearLayout page = pageLayout();
+
+        LinearLayout esp = card(page, "PLAYER ESP");
+        addToggle(esp, "ESP line",   null, "isline",     ESP_DEFAULT_ON.contains("isline"),     on -> visual(2, on));
+        addToggle(esp, "Box",        null, "isBox",      ESP_DEFAULT_ON.contains("isBox"),      on -> visual(3, on));
+        addToggle(esp, "Skeleton",   null, "isskeleton", ESP_DEFAULT_ON.contains("isskeleton"), on -> visual(4, on));
+        addToggle(esp, "Head dot",   null, "ishead",     ESP_DEFAULT_ON.contains("ishead"),     on -> visual(8, on));
+        addToggle(esp, "Name tag",   null, "isName",     ESP_DEFAULT_ON.contains("isName"),     on -> visual(7, on));
+        addToggle(esp, "Health bar", null, "ishealth",   ESP_DEFAULT_ON.contains("ishealth"),   on -> visual(6, on));
+        addToggle(esp, "Distance",   null, "isdistance", ESP_DEFAULT_ON.contains("isdistance"), on -> visual(5, on));
+
+        LinearLayout info = card(page, "RADAR & ALERTS");
+        addToggle(info, "Edge arrows", "Enemy red, bot white, off-screen",
+                  "isalert", ESP_DEFAULT_ON.contains("isalert"), on -> visual(9, on));
+        addToggle(info, "Enemy counter", "Top pill: enemies and bots in 300 m",
+                  "iscounter", ESP_DEFAULT_ON.contains("iscounter"), on -> visual(20, on));
+        return page;
+    }
+
+    private LinearLayout buildAimTab() {
+        LinearLayout page = pageLayout();
+
+        LinearLayout main = card(page, "AIMBOT");
+        addToggle(main, "Aimbot", "Turns your view to the target", "aim_on", false, on -> {
+            memory(3, on);
+            if (espView != null) espView.aimOn = on;
+        });
+        addSegment(main, "Target bone", "aim_target", new String[]{"Head", "Chest", "Legs"}, 0,
+                   v -> Target(v));
+        addSlider(main, "Range (FOV)", "aim_range", 40, 600, 300, 1f, "%.0f px", true, v -> {
+            Range(v);
+            if (espView != null) espView.fovR = v;
+        });
+        addSlider(main, "Max distance", "aim_dist", 10, 500, 200, 1f, "%.0f m", true,
+                  v -> distances((float) v));
+        addSlider(main, "Smoothness", "aim_smooth", 10, 100, 10, 0.1f, "%.1f", true,
+                  v -> Smoothness(v / 10f));
+        addSlider(main, "Aim speed", "aim_speed", 10, 300, 100, 1f, "%.0f", true,
+                  v -> AimingSpeed((float) v));
+
+        LinearLayout opt = card(page, "OPTIONS");
+        addToggle(opt, "Ignore bots", "Aim only at real players", "aim_nobot", false,
+                  on -> SettingAim(3, on));
+        addToggle(opt, "Aim touch (experimental)", "Not active yet: needs root for touch input",
+                  "aim_touch", false, on -> SettingAim(2, on));
+        addToggle(opt, "Show FOV circle", null, "aim_fov", true, on -> {
+            if (espView != null) espView.showFov = on;
+        });
+        return page;
     }
 
     private LinearLayout buildMemoryTab() {
-        LinearLayout ll = tabLayout();
-        addSwi(ll, "Small Crosshair", "smallcross", 2, true);
-        addSwi(ll, "Wide View",       "wideview_sw", 4, true);
-        addSeekI(ll, "Wide View",     "getwideview", 0, 90, 0, v -> WideView(v));
-        return ll;
+        LinearLayout page = pageLayout();
+
+        LinearLayout cross = card(page, "CROSSHAIR");
+        addToggle(cross, "Small crosshair", null, "smallcross", false, on -> memory(2, on));
+
+        LinearLayout view = card(page, "VIEW");
+        addToggle(view, "Wide view", null, "wideview_sw", false, on -> memory(4, on));
+        addSlider(view, "Wide view amount", "getwideview", 0, 90, 0, 1f, "%.0f\u00B0", false,
+                  v -> WideView(v));
+        return page;
     }
 
-    // ── UI helpers ───────────────────────────────────────────────────────────
+    // ── Actions ──────────────────────────────────────────────────────────────
 
-    interface Cb { void run(int v); }
-    interface Cb0 { void run(); }
+    private void visual(int code, boolean on) {
+        if (code != 20) SettingValue(code, on);   // counter is drawn in Java only
+        if (espView == null) return;
+        switch (code) {
+            case 2:  espView.showLine    = on; break;
+            case 3:  espView.showBox     = on; break;
+            case 4:  espView.showSkel    = on; break;
+            case 5:  espView.showDist    = on; break;
+            case 6:  espView.showHealth  = on; break;
+            case 7:  espView.showName    = on; break;
+            case 8:  espView.showHeadDot = on; break;
+            case 9:  espView.showAlert   = on; break;
+            case 20: espView.showCounter = on; break;
+        }
+    }
 
-    private LinearLayout tabLayout() {
+    private void memory(int code, boolean on) {
+        SettingMemory(code, on);
+    }
+
+    // ── UI building blocks ───────────────────────────────────────────────────
+
+    private LinearLayout pageLayout() {
         LinearLayout ll = new LinearLayout(this);
         ll.setOrientation(LinearLayout.VERTICAL);
-        ll.setPadding(dp(8), dp(4), dp(8), dp(4));
+        ll.setPadding(dp(2), dp(10), dp(2), dp(6));
         return ll;
     }
 
-    private void addSectionLabel(LinearLayout ll, String text) {
-        TextView tv = new TextView(this);
-        tv.setText(text);
-        tv.setTextColor(0xFFFF4500);
-        tv.setTextSize(11);
-        tv.setTypeface(null, Typeface.BOLD);
-        tv.setPadding(0, dp(6), 0, dp(2));
-        ll.addView(tv);
+    private LinearLayout card(LinearLayout page, String title) {
+        LinearLayout c = new LinearLayout(this);
+        c.setOrientation(LinearLayout.VERTICAL);
+        c.setBackground(roundFill(C_CARD, dp(14), 0));
+        c.setPadding(dp(12), dp(10), dp(12), dp(8));
+        TextView t = text(title, 10, C_ACCENT, true);
+        t.setLetterSpacing(0.12f);
+        t.setPadding(0, 0, 0, dp(4));
+        c.addView(t);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.bottomMargin = dp(8);
+        page.addView(c, lp);
+        return c;
     }
 
-    private void addChk(LinearLayout ll, String label, String key, int code, boolean isMemory) {
-        CheckBox cb = new CheckBox(this);
-        cb.setText(label);
-        cb.setTextColor(Color.WHITE);
-        cb.setTextSize(13);
-        cb.setChecked(cfg(key));
-        cb.setOnCheckedChangeListener((b, on) -> {
-            cfg(key, on);
-            if (isMemory) SettingMemory(code, on);
-            else          SettingValue(code, on);
-            ZKLog.log("Feature TOGGLE: code=" + code + " label=" + label + " on=" + on
-                      + " connected=" + isConnected());
-            // sync ESP draw flags
-            if (espView == null) {
-                ZKLog.log("WARN: espView is null — toggle has no effect!");
-                return;
-            }
-            switch (code) {
-                case 2:  espView.showLine    = on; break;
-                case 3:  espView.showBox     = on; break;
-                case 4:  espView.showSkel    = on; break;
-                case 5:  espView.showDist    = on; break;
-                case 6:  espView.showHealth  = on; break;
-                case 7:  espView.showName    = on; break;
-                case 8:  espView.showHeadDot = on; break;
-                case 9:  espView.showAlert   = on; break;
-                case 20: espView.showCounter = on; break;
-            }
-            ZKLog.log("Feature SET: code=" + code + " espView.showLine=" + espView.showLine
-                      + " showBox=" + espView.showBox + " showSkel=" + espView.showSkel);
-        });
-        ll.addView(cb);
-    }
-
-    private void addSwi(LinearLayout ll, String label, String key, int code, boolean isMemory) {
+    private void addToggle(LinearLayout card, String label, String sub, String key,
+                           boolean def, Bool apply) {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setPadding(0, dp(2), 0, dp(2));
-        TextView tv = new TextView(this);
-        tv.setText(label);
-        tv.setTextColor(Color.WHITE);
-        tv.setTextSize(13);
-        tv.setLayoutParams(new LinearLayout.LayoutParams(0,
-            ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(0, dp(6), 0, dp(6));
+
+        LinearLayout txt = new LinearLayout(this);
+        txt.setOrientation(LinearLayout.VERTICAL);
+        txt.addView(text(label, 13, C_TEXT, false));
+        if (sub != null) txt.addView(text(sub, 10, C_SUB, false));
+        row.addView(txt, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        boolean on = sp().getBoolean(key, def);
         Switch sw = new Switch(this);
-        sw.setChecked(cfg(key));
-        sw.setOnCheckedChangeListener((b, on) -> {
-            cfg(key, on);
-            if (isMemory) SettingMemory(code, on);
-            else          SettingAim(code, on);
+        styleSwitch(sw);
+        sw.setChecked(on);
+        sw.setOnCheckedChangeListener((b, v) -> {
+            sp().edit().putBoolean(key, v).apply();
+            apply.run(v);
         });
-        row.addView(tv);
         row.addView(sw);
-        ll.addView(row);
+        card.addView(row);
+        apply.run(on);   // push saved state to native / ESP view
     }
 
-    private void addSeekI(LinearLayout ll, String label, String key,
-                          int min, int max, int def, Cb cb) {
-        int saved = cfgI(key, def);
-        TextView tv = new TextView(this);
-        tv.setTextColor(0xFFCCCCCC);
-        tv.setTextSize(11);
-        tv.setText(label + ": " + saved);
+    private void addSlider(LinearLayout card, String label, String key, int min, int max, int def,
+                           float scale, String fmt, boolean pushNow, Cb apply) {
+        int saved = sp().getInt(key, def);
+        LinearLayout head = new LinearLayout(this);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        TextView name = text(label, 13, C_TEXT, false);
+        TextView val  = text(String.format(fmt, saved * scale), 12, C_ACCENT, true);
+        head.addView(name, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        head.addView(val);
+
         SeekBar sb = new SeekBar(this);
         sb.setMax(max - min);
         sb.setProgress(saved - min);
+        sb.setProgressTintList(android.content.res.ColorStateList.valueOf(C_ACCENT));
+        sb.setThumbTintList(android.content.res.ColorStateList.valueOf(C_ACCENT));
+        sb.setProgressBackgroundTintList(android.content.res.ColorStateList.valueOf(C_TRACK));
         sb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             public void onProgressChanged(SeekBar s, int p, boolean u) {
                 int v = p + min;
-                tv.setText(label + ": " + v);
-                setCfgI(key, v);
-                cb.run(v);
+                val.setText(String.format(fmt, v * scale));
+                sp().edit().putInt(key, v).apply();
+                apply.run(v);
             }
             public void onStartTrackingTouch(SeekBar s) {}
             public void onStopTrackingTouch(SeekBar s) {}
         });
-        ll.addView(tv);
-        ll.addView(sb);
+
+        LinearLayout.LayoutParams hp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        hp.topMargin = dp(6);
+        card.addView(head, hp);
+        card.addView(sb);
+        if (pushNow) apply.run(saved);
+    }
+
+    private void addSegment(LinearLayout card, String label, String key, String[] opts,
+                            int def, Cb apply) {
+        int saved = sp().getInt(key, def);
+        TextView lbl = text(label, 13, C_TEXT, false);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = dp(6);
+        card.addView(lbl, lp);
+
+        LinearLayout seg = new LinearLayout(this);
+        seg.setBackground(roundFill(C_PANEL, dp(10), 0));
+        seg.setPadding(dp(3), dp(3), dp(3), dp(3));
+        final TextView[] btns = new TextView[opts.length];
+        for (int i = 0; i < opts.length; i++) {
+            final int idx = i;
+            TextView b = text(opts[i], 12, C_SUB, true);
+            b.setGravity(Gravity.CENTER);
+            b.setPadding(0, dp(6), 0, dp(6));
+            b.setOnClickListener(v -> {
+                sp().edit().putInt(key, idx).apply();
+                for (int j = 0; j < btns.length; j++) styleSeg(btns[j], j == idx);
+                apply.run(idx);
+            });
+            btns[i] = b;
+            styleSeg(b, i == saved);
+            seg.addView(b, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        }
+        LinearLayout.LayoutParams sp2 = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        sp2.topMargin = dp(4);
+        sp2.bottomMargin = dp(6);
+        card.addView(seg, sp2);
+        apply.run(saved);   // push saved target
+    }
+
+    private void styleSwitch(Switch sw) {
+        int[][] st = { { android.R.attr.state_checked }, {} };
+        sw.setThumbTintList(new android.content.res.ColorStateList(st,
+            new int[]{ C_ACCENT, 0xFF6B7080 }));
+        sw.setTrackTintList(new android.content.res.ColorStateList(st,
+            new int[]{ 0x88FF4D1A, C_TRACK }));
+    }
+
+    private void styleTab(TextView t, boolean sel) {
+        t.setBackground(roundFill(sel ? C_ACCENT : Color.TRANSPARENT, dp(9), 0));
+        t.setTextColor(sel ? 0xFFFFFFFF : C_SUB);
+    }
+
+    private void styleSeg(TextView t, boolean sel) {
+        t.setBackground(roundFill(sel ? C_ACCENT : Color.TRANSPARENT, dp(8), 0));
+        t.setTextColor(sel ? 0xFFFFFFFF : C_SUB);
+    }
+
+    private TextView text(String s, int sizeSp, int color, boolean bold) {
+        TextView t = new TextView(this);
+        t.setText(s);
+        t.setTextSize(sizeSp);
+        t.setTextColor(color);
+        if (bold) t.setTypeface(null, Typeface.BOLD);
+        return t;
+    }
+
+    private TextView chip(String s, int fill, int color) {
+        TextView t = text(s, 11, color, true);
+        t.setGravity(Gravity.CENTER);
+        t.setPadding(dp(10), dp(5), dp(10), dp(5));
+        t.setBackground(roundFill(fill, dp(9), 0));
+        return t;
+    }
+
+    private android.graphics.drawable.GradientDrawable roundFill(int fill, int radius, int stroke) {
+        android.graphics.drawable.GradientDrawable d = new android.graphics.drawable.GradientDrawable();
+        d.setColor(fill);
+        d.setCornerRadius(radius);
+        if (stroke != 0) d.setStroke(dp(1), stroke);
+        return d;
     }
 
     // ── Icon touch: drag the whole WM view, tap to open menu ─────────────────
@@ -845,11 +996,4 @@ public class OverlayService extends Service {
         return (int)(v * getResources().getDisplayMetrics().density + 0.5f);
     }
 
-    private android.graphics.drawable.GradientDrawable roundBg(int fill, int stroke, int radius) {
-        android.graphics.drawable.GradientDrawable d = new android.graphics.drawable.GradientDrawable();
-        d.setColor(fill);
-        d.setStroke(3, stroke);
-        d.setCornerRadius(radius);
-        return d;
-    }
 }

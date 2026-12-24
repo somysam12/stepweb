@@ -162,6 +162,50 @@ static Vec3 GetBoneFromIdxGRSO(uintptr_t actor, int idx) {
     return mat2Cord(oMatrix, baseMatrix);
 }
 
+// ── Aimbot helpers ──────────────────────────────────────────────────────────
+// Aim point in world space. Head = bone 6; chest = bone 5 (train 4);
+// legs = midpoint of the knees (default 54/58, metro 20/23, train 56/60).
+static Vec3 aimTargetPos(uintptr_t pBase, int aimT, bool isTrain, bool isMetro) {
+    if (aimT == 0) return GetBoneFromIdxGRSO(pBase, 6);
+    if (aimT == 1) return GetBoneFromIdxGRSO(pBase, isTrain ? 4 : 5);
+    int kl = isTrain ? 56 : (isMetro ? 20 : 54);
+    int kr = isTrain ? 60 : (isMetro ? 23 : 58);
+    Vec3 a = GetBoneFromIdxGRSO(pBase, kl);
+    Vec3 b = GetBoneFromIdxGRSO(pBase, kr);
+    return Vec3((a.X + b.X) * 0.5f, (a.Y + b.Y) * 0.5f, (a.Z + b.Z) * 0.5f);
+}
+
+// Moves the local controller's ControlRotation toward the target.
+// Pitch/yaw convention matches the reference (pitch = -atan(dz/hyp)).
+// Step per frame is limited by aim speed and divided by smoothness.
+static void applyAimRotation(uintptr_t pc, Vec3 cam, Vec3 tgt, float speed, float smooth) {
+    uintptr_t cr = pc + OffsetsAll64::ControlRotation;
+    float dx = tgt.X - cam.X, dy = tgt.Y - cam.Y, dz = tgt.Z - cam.Z;
+    float hyp = sqrtf(dx * dx + dy * dy);
+    const float R2D = 180.0f / 3.14159265f;
+    float wantP = -atan2f(dz, hyp) * R2D;
+    float wantY = atan2f(dy, dx) * R2D;
+    float curP = getF(cr), curY = getF(cr + 4);
+    float dP = wantP - curP;
+    float dY = wantY - curY;
+    while (dY > 180.f) dY -= 360.f;
+    while (dY < -180.f) dY += 360.f;
+    float maxStep = speed / 25.0f;
+    if (maxStep < 0.5f) maxStep = 0.5f;
+    float k = 1.0f / (smooth < 1.0f ? 1.0f : smooth);
+    float sP = dP * k, sY = dY * k;
+    if (sP > maxStep) sP = maxStep;
+    if (sP < -maxStep) sP = -maxStep;
+    if (sY > maxStep) sY = maxStep;
+    if (sY < -maxStep) sY = -maxStep;
+    float nP = curP + sP;
+    if (nP > 89.f) nP = 89.f;
+    if (nP < -89.f) nP = -89.f;
+    float nY = curY + sY;
+    vm_writev(cr, &nP, sizeof(nP));
+    vm_writev(cr + 4, &nY, sizeof(nY));
+}
+
 static PlayerBone GetPlayerBoneGRSO(uintptr_t pBase, CameraView& cv, bool isTrain, bool isMetro) {
     PlayerBone b;
     b.isBone = true;
@@ -319,6 +363,9 @@ static void* grsoThreadFunc(void*) {
         int myteamID = 101;
         Vec3 MyPos = cameraView.Location;
 
+        float bestScr = 1e9f;
+        Vec3 bestTgt(0.f, 0.f, 0.f);
+        bool haveTgt = false;
         int actorCount = (ActorArray.count > 0 && ActorArray.count < 200000) ? ActorArray.count : 0;
         for (int i = 0; i < actorCount && resp.PlayerCount < maxplayerCount; i++) {
             uintptr_t pBase = ActorArray[i];
@@ -427,9 +474,30 @@ static void* grsoThreadFunc(void*) {
                     data->Bone          = GetPlayerBoneGRSO(pBase, cameraView, isTrain, isMetro);
                     data->Weapon        = GetPlayerWeaponGRSO(pBase);
                 }
+                // Aim candidate: inside the FOV circle, within max distance, closest to centre
+                if (request.otherFeature.Aimbot && !data->isKnocked &&
+                    !(request.options.ignoreBot && data->isBot)) {
+                    Vec3 tgt = aimTargetPos(pBase, request.options.aimT, isTrain, isMetro);
+                    float r, u, f;
+                    viewSpace(cameraView, tgt, r, u, f);
+                    if (f > 1.f) {
+                        Vec2 s = World2ScreenMain(cameraView, tgt);
+                        float ddx = s.X - width * 0.5f, ddy = s.Y - height * 0.5f;
+                        float scr = sqrtf(ddx * ddx + ddy * ddy);
+                        float md  = getDistance(MyPos, tgt);
+                        if (scr <= (float)request.options.aimingRange &&
+                            md <= (float)request.options.aimingDist && scr < bestScr) {
+                            bestScr = scr; bestTgt = tgt; haveTgt = true;
+                        }
+                    }
+                }
                 resp.PlayerCount++;
             }
         }
+
+        if (haveTgt && request.otherFeature.Aimbot && isValid64(playerController))
+            applyAimRotation(playerController, cameraView.Location, bestTgt,
+                             (float)request.options.aimingSpeed, request.options.Smoothing);
 
         resp.Success = resp.PlayerCount > 0;
         if (!grso_send(&resp, sizeof(resp))) {

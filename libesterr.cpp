@@ -54,7 +54,7 @@ static int  g_wideView      = 0;
 // Aim flags (SettingAim codes)
 static int  g_aimMode       = 0;
 static bool g_aimOpen       = false;
-static int  g_aimTarget     = 1;
+static int  g_aimTarget     = 0;
 static int  g_aimWhen       = 0;
 static int  g_aimBy         = 0;
 static bool g_touchAim      = false;
@@ -281,6 +281,11 @@ Java_com_zero_esterfucks_OverlayService_Skinbag(JNIEnv*, jclass, jint code) {
 JNIEXPORT void JNICALL
 Java_com_zero_esterfucks_OverlayService_Skinhelmet(JNIEnv*, jclass, jint code) {
     g_skinHelmet = code;
+}
+
+JNIEXPORT void JNICALL
+Java_com_zero_esterfucks_OverlayService_Target(JNIEnv*, jclass, jint val) {
+    g_aimTarget = val < 0 ? 0 : (val > 2 ? 2 : val);   // 0 head, 1 chest, 2 legs
 }
 
 JNIEXPORT void JNICALL
