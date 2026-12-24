@@ -346,7 +346,7 @@ static void* grsoThreadFunc(void*) {
         // load this library never connect, so they never take the server's single client slot.
         uintptr_t base = 0;
         for (int w = 0; (base = getBase()) == 0; w++) {
-            if (w % 10 == 0) grso_log("waiting for libUE4.so in maps... %ds", w);
+            if (w % 600 == 0) grso_log("waiting for libUE4.so in maps... %ds", w);
             sleep(1);
         }
         for (int r = 0; !grso_connect(); r++) {
