@@ -17,6 +17,8 @@
 #include "INCLUDE/AimTouch.hpp"
 
 #include <pthread.h>
+#include <atomic>
+#include <cmath>
 #include <unistd.h>
 #include <cstdio>
 #include <cstdarg>
@@ -193,24 +195,80 @@ static void aimAngles(Vec3 cam, Vec3 tgt, float& pitch, float& yaw) {
 }
 
 // Moves the local PlayerController's ControlRotation toward the target.
-// Returns false (and writes nothing) if the value read there is not a sane angle.
+// Step per tick = sign(delta) * min(|delta|, 25 * speed%) / smoothness.
+// Never overshoots (smoothness >= 1), so a high speed cannot send the aim to the ground.
 static bool applyAimRotation(uintptr_t pc, Vec3 cam, Vec3 tgt, float speedPct, float smooth,
                              float& outCurP, float& outCurY, float& outWantP, float& outWantY) {
     uintptr_t cr = pc + OffsetsAll64::ControlRotation;
-    float curP = getF(cr), curY = getF(cr + 4);
-    aimAngles(cam, tgt, outWantP, outWantY);
+    // The engine stores angles normalized to [0,360): wrap to (-180,180] like the reference view angles
+    float curP = wrap180(getF(cr));
+    float curY = wrap180(getF(cr + 4));
     outCurP = curP; outCurY = curY;
-    if (!(curP > -180.f && curP < 180.f) || !(curY > -360.f && curY < 360.f))
-        return false;   // offset/layout mismatch: never write garbage
+    aimAngles(cam, tgt, outWantP, outWantY);
+    if (!(fabsf(curP) < 95.f) || !(fabsf(curY) < 1e4f))
+        return false;   // not a sane angle: offset/layout mismatch, never write garbage
 
-    float dP = clampf(outWantP - curP, -25.f, 25.f);
-    float dY = clampf(wrap180(outWantY - curY), -25.f, 25.f);
-    float k  = (speedPct / 100.0f) / (smooth < 1.0f ? 1.0f : smooth);
-    float nP = clampf(curP + dP * k, -75.f, 75.f);
-    float nY = curY + dY * k;
+    float maxStep = 25.0f * (speedPct / 100.0f);
+    float div     = smooth < 1.0f ? 1.0f : smooth;
+    float dP = wrap180(outWantP - curP);
+    float dY = wrap180(outWantY - curY);
+    float nP = clampf(curP + clampf(dP, -maxStep, maxStep) / div, -75.f, 75.f);
+    float nY = wrap180(curY + clampf(dY, -maxStep, maxStep) / div);
     vm_writev(cr,     &nP, sizeof(nP));
     vm_writev(cr + 4, &nY, sizeof(nY));
     return true;
+}
+
+// Aim state handed from the socket loop (target selection, ~frame rate) to the aim thread.
+struct AimShared {
+    std::atomic<bool>      enabled{false}, pour{false}, train{false}, metro{false};
+    std::atomic<int>       aimT{0};
+    std::atomic<float>     range{300.f}, maxDist{200.f}, speed{100.f}, smooth{4.f};
+    std::atomic<uintptr_t> pc{0}, camMgr{0}, self{0}, pawn{0};
+};
+static AimShared g_aim;
+
+// Runs at ~60 Hz, independent of the socket/reader loop, like the reference's aim thread:
+// fresh camera + bone data every tick, so the aim stays smooth.
+static void* aimThreadFunc(void*) {
+    unsigned long tick = 0;
+    for (;;) {
+        usleep(16000);
+        uintptr_t pawn = g_aim.pawn.load();
+        uintptr_t pc   = g_aim.pc.load();
+        uintptr_t cm   = g_aim.camMgr.load();
+        uintptr_t self = g_aim.self.load();
+        if (!g_aim.enabled.load() || !pawn || !pc || !cm || !isValid64(pawn)) continue;
+
+        bool firing = false, ads = false;
+        if (self && isValid64(self)) {
+            firing = Read<uint8_t>(self + OffsetsAll64::bIsWeaponFiring) != 0;
+            ads    = Read<uint8_t>(self + OffsetsAll64::bIsGunADS) != 0;
+        }
+        if (g_aim.pour.load() && !firing) continue;   // "only while firing"
+
+        CameraView cv = getCameraView(cm + OffsetsAll64::CameraCache + OffsetsAll64::POV);
+        Vec3 tgt = aimTargetPos(pawn, g_aim.aimT.load(), g_aim.train.load(), g_aim.metro.load());
+        float md = getDistance(cv.Location, tgt);            // meters
+        if (md > g_aim.maxDist.load()) continue;
+        if (ads) tgt.Z -= md * 1.3f;                         // drop compensation when scoped (reference)
+
+        float r, u, f;
+        viewSpace(cv, tgt, r, u, f);
+        if (f <= 1.f) continue;
+        Vec2 sc = World2ScreenMain(cv, tgt);
+        float ddx = sc.X - width * 0.5f, ddy = sc.Y - height * 0.5f;
+        if (sqrtf(ddx * ddx + ddy * ddy) > g_aim.range.load()) continue;   // left the FOV circle
+
+        float cP, cY, wP, wY;
+        bool ok = applyAimRotation(pc, cv.Location, tgt, g_aim.speed.load(), g_aim.smooth.load(),
+                                   cP, cY, wP, wY);
+        if ((tick++ % 300) == 0)
+            grso_log("AIM ok=%d cr=(%.2f,%.2f) pov=(%.2f,%.2f) want=(%.2f,%.2f) firing=%d ads=%d md=%.1f",
+                     (int)ok, cP, cY, cv.Rotation.Pitch, cv.Rotation.Yaw, wP, wY,
+                     (int)firing, (int)ads, md);
+    }
+    return nullptr;
 }
 
 static PlayerBone GetPlayerBoneGRSO(uintptr_t pBase, CameraView& cv, bool isTrain, bool isMetro) {
@@ -373,6 +431,8 @@ static void* grsoThreadFunc(void*) {
         float bestScr = 1e9f;
         Vec3 bestTgt(0.f, 0.f, 0.f);
         bool haveTgt = false;
+        uintptr_t bestPawn = 0;
+        bool bestTrain = false, bestMetro = false;
         // Our own pawn: firing / ADS state gates the aimbot (reference behaviour)
         bool selfFiring = false, selfADS = false;
         if (LocalPlayer && isValid64(LocalPlayer)) {
@@ -493,7 +553,7 @@ static void* grsoThreadFunc(void*) {
                 if (aimAllowed && !data->isKnocked && !(request.options.ignoreBot && data->isBot)) {
                     Vec3 tgt = aimTargetPos(pBase, request.options.aimT, isTrain, isMetro);
                     float md = getDistance(MyPos, tgt);
-                    if (selfADS) tgt.Z -= (md / 100.0f) * 1.3f;   // drop compensation when scoped (reference)
+                    if (selfADS) tgt.Z -= md * 1.3f;   // drop compensation when scoped (reference)
                     float r, u, f;
                     viewSpace(cameraView, tgt, r, u, f);
                     if (f > 1.f) {
@@ -503,6 +563,7 @@ static void* grsoThreadFunc(void*) {
                         if (scr <= (float)request.options.aimingRange &&
                             md <= (float)request.options.aimingDist && scr < bestScr) {
                             bestScr = scr; bestTgt = tgt; haveTgt = true;
+                            bestPawn = pBase; bestTrain = isTrain; bestMetro = isMetro;
                         }
                     }
                 }
@@ -510,17 +571,26 @@ static void* grsoThreadFunc(void*) {
             }
         }
 
-        if (haveTgt && aimAllowed && isValid64(playerController)) {
-            float cP, cY, wP, wY;
-            bool ok = applyAimRotation(playerController, cameraView.Location, bestTgt,
-                                       (float)request.options.aimingSpeed, request.options.Smoothing,
-                                       cP, cY, wP, wY);
-            static int aimLogTick = 0;
-            if ((aimLogTick++ % 90) == 0)
-                grso_log("AIM ok=%d cr=(%.2f,%.2f) pov=(%.2f,%.2f) want=(%.2f,%.2f) firing=%d ads=%d",
-                         (int)ok, cP, cY, cameraView.Rotation.Pitch, cameraView.Rotation.Yaw, wP, wY,
-                         (int)selfFiring, (int)selfADS);
+        // Aim runs in its own thread; here we only publish the current state and target
+        static bool aimThreadStarted = false;
+        if (!aimThreadStarted) {
+            aimThreadStarted = true;
+            pthread_t at;
+            if (pthread_create(&at, nullptr, aimThreadFunc, nullptr) == 0) pthread_detach(at);
         }
+        g_aim.enabled.store(request.otherFeature.Aimbot);
+        g_aim.pour.store(request.options.pour);
+        g_aim.aimT.store(request.options.aimT);
+        g_aim.range.store((float)request.options.aimingRange);
+        g_aim.maxDist.store((float)request.options.aimingDist);
+        g_aim.speed.store((float)request.options.aimingSpeed);
+        g_aim.smooth.store(request.options.Smoothing);
+        g_aim.train.store(bestTrain);
+        g_aim.metro.store(bestMetro);
+        g_aim.pc.store(playerController);
+        g_aim.camMgr.store(CameraManager);
+        g_aim.self.store(LocalPlayer);
+        g_aim.pawn.store(haveTgt ? bestPawn : 0);
 
         resp.Success = resp.PlayerCount > 0;
         if (!grso_send(&resp, sizeof(resp))) {
