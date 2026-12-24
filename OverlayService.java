@@ -161,7 +161,7 @@ public class OverlayService extends Service {
         volatile float   fovR = 300f;
         private static volatile boolean drawErrLogged = false;
 
-        private static final float COUNT_RADIUS_M = 300f;
+        private static final float COUNT_RADIUS_M = 400f;
         private static final int   COL_ENEMY_VIS = Color.GREEN;
         private static final int   COL_ENEMY_HID = Color.RED;
         private static final int   COL_BOT_VIS   = Color.WHITE;

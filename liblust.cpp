@@ -299,7 +299,7 @@ static bool isInterestingName(const char* n) {
 
 static const float kLabelLiftCm = 0.f;   // label sits on the vehicle position (as Zyrox K2_GetActorLocation)
 static const float kMaxVehicleM  = 400.f;   // ignore vehicles farther than this
-static const float kMaxGrenadeM  = 60.f;    // ignore grenade-like actors farther than this (pickups)
+static const float kMaxGrenadeM  = 400.f;   // ignore grenade-like actors farther than this (ESP range)
 
 template <typename T>
 static bool sameLocation(const T* arr, int n, Vec3 p) {
