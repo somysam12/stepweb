@@ -162,7 +162,17 @@ static Vec3 GetBoneFromIdxGRSO(uintptr_t actor, int idx) {
     return mat2Cord(oMatrix, baseMatrix);
 }
 
-// ── Aimbot helpers ──────────────────────────────────────────────────────────
+// ── Aimbot ──────────────────────────────────────────────────────────────────
+// Same math as the reference: angles from camera to target (UE: positive
+// pitch = look up), per-frame step = clamp(delta, +-25 deg) * speed / smooth.
+static const float kR2D = 180.0f / 3.14159265f;
+static float clampf(float v, float lo, float hi) { return v < lo ? lo : (v > hi ? hi : v); }
+static float wrap180(float a) {
+    while (a > 180.f) a -= 360.f;
+    while (a < -180.f) a += 360.f;
+    return a;
+}
+
 // Aim point in world space. Head = bone 6; chest = bone 5 (train 4);
 // legs = midpoint of the knees (default 54/58, metro 20/23, train 56/60).
 static Vec3 aimTargetPos(uintptr_t pBase, int aimT, bool isTrain, bool isMetro) {
@@ -175,35 +185,32 @@ static Vec3 aimTargetPos(uintptr_t pBase, int aimT, bool isTrain, bool isMetro) 
     return Vec3((a.X + b.X) * 0.5f, (a.Y + b.Y) * 0.5f, (a.Z + b.Z) * 0.5f);
 }
 
-// Moves the local controller's ControlRotation toward the target.
-// Pitch/yaw convention matches the reference (pitch = -atan(dz/hyp)).
-// Step per frame is limited by aim speed and divided by smoothness.
-static void applyAimRotation(uintptr_t pc, Vec3 cam, Vec3 tgt, float speed, float smooth) {
-    uintptr_t cr = pc + OffsetsAll64::ControlRotation;
+static void aimAngles(Vec3 cam, Vec3 tgt, float& pitch, float& yaw) {
     float dx = tgt.X - cam.X, dy = tgt.Y - cam.Y, dz = tgt.Z - cam.Z;
     float hyp = sqrtf(dx * dx + dy * dy);
-    const float R2D = 180.0f / 3.14159265f;
-    float wantP = -atan2f(dz, hyp) * R2D;
-    float wantY = atan2f(dy, dx) * R2D;
+    pitch = atan2f(dz, hyp) * kR2D;
+    yaw   = atan2f(dy, dx) * kR2D;
+}
+
+// Moves the local PlayerController's ControlRotation toward the target.
+// Returns false (and writes nothing) if the value read there is not a sane angle.
+static bool applyAimRotation(uintptr_t pc, Vec3 cam, Vec3 tgt, float speedPct, float smooth,
+                             float& outCurP, float& outCurY, float& outWantP, float& outWantY) {
+    uintptr_t cr = pc + OffsetsAll64::ControlRotation;
     float curP = getF(cr), curY = getF(cr + 4);
-    float dP = wantP - curP;
-    float dY = wantY - curY;
-    while (dY > 180.f) dY -= 360.f;
-    while (dY < -180.f) dY += 360.f;
-    float maxStep = speed / 25.0f;
-    if (maxStep < 0.5f) maxStep = 0.5f;
-    float k = 1.0f / (smooth < 1.0f ? 1.0f : smooth);
-    float sP = dP * k, sY = dY * k;
-    if (sP > maxStep) sP = maxStep;
-    if (sP < -maxStep) sP = -maxStep;
-    if (sY > maxStep) sY = maxStep;
-    if (sY < -maxStep) sY = -maxStep;
-    float nP = curP + sP;
-    if (nP > 89.f) nP = 89.f;
-    if (nP < -89.f) nP = -89.f;
-    float nY = curY + sY;
-    vm_writev(cr, &nP, sizeof(nP));
+    aimAngles(cam, tgt, outWantP, outWantY);
+    outCurP = curP; outCurY = curY;
+    if (!(curP > -180.f && curP < 180.f) || !(curY > -360.f && curY < 360.f))
+        return false;   // offset/layout mismatch: never write garbage
+
+    float dP = clampf(outWantP - curP, -25.f, 25.f);
+    float dY = clampf(wrap180(outWantY - curY), -25.f, 25.f);
+    float k  = (speedPct / 100.0f) / (smooth < 1.0f ? 1.0f : smooth);
+    float nP = clampf(curP + dP * k, -75.f, 75.f);
+    float nY = curY + dY * k;
+    vm_writev(cr,     &nP, sizeof(nP));
     vm_writev(cr + 4, &nY, sizeof(nY));
+    return true;
 }
 
 static PlayerBone GetPlayerBoneGRSO(uintptr_t pBase, CameraView& cv, bool isTrain, bool isMetro) {
@@ -366,6 +373,14 @@ static void* grsoThreadFunc(void*) {
         float bestScr = 1e9f;
         Vec3 bestTgt(0.f, 0.f, 0.f);
         bool haveTgt = false;
+        // Our own pawn: firing / ADS state gates the aimbot (reference behaviour)
+        bool selfFiring = false, selfADS = false;
+        if (LocalPlayer && isValid64(LocalPlayer)) {
+            selfFiring = Read<uint8_t>(LocalPlayer + OffsetsAll64::bIsWeaponFiring) != 0;
+            selfADS    = Read<uint8_t>(LocalPlayer + OffsetsAll64::bIsGunADS) != 0;
+        }
+        bool aimAllowed = request.otherFeature.Aimbot &&
+                          (!request.options.pour || selfFiring);   // pour = "aim only while firing"
         int actorCount = (ActorArray.count > 0 && ActorArray.count < 200000) ? ActorArray.count : 0;
         for (int i = 0; i < actorCount && resp.PlayerCount < maxplayerCount; i++) {
             uintptr_t pBase = ActorArray[i];
@@ -475,16 +490,16 @@ static void* grsoThreadFunc(void*) {
                     data->Weapon        = GetPlayerWeaponGRSO(pBase);
                 }
                 // Aim candidate: inside the FOV circle, within max distance, closest to centre
-                if (request.otherFeature.Aimbot && !data->isKnocked &&
-                    !(request.options.ignoreBot && data->isBot)) {
+                if (aimAllowed && !data->isKnocked && !(request.options.ignoreBot && data->isBot)) {
                     Vec3 tgt = aimTargetPos(pBase, request.options.aimT, isTrain, isMetro);
+                    float md = getDistance(MyPos, tgt);
+                    if (selfADS) tgt.Z -= (md / 100.0f) * 1.3f;   // drop compensation when scoped (reference)
                     float r, u, f;
                     viewSpace(cameraView, tgt, r, u, f);
                     if (f > 1.f) {
                         Vec2 s = World2ScreenMain(cameraView, tgt);
                         float ddx = s.X - width * 0.5f, ddy = s.Y - height * 0.5f;
                         float scr = sqrtf(ddx * ddx + ddy * ddy);
-                        float md  = getDistance(MyPos, tgt);
                         if (scr <= (float)request.options.aimingRange &&
                             md <= (float)request.options.aimingDist && scr < bestScr) {
                             bestScr = scr; bestTgt = tgt; haveTgt = true;
@@ -495,9 +510,17 @@ static void* grsoThreadFunc(void*) {
             }
         }
 
-        if (haveTgt && request.otherFeature.Aimbot && isValid64(playerController))
-            applyAimRotation(playerController, cameraView.Location, bestTgt,
-                             (float)request.options.aimingSpeed, request.options.Smoothing);
+        if (haveTgt && aimAllowed && isValid64(playerController)) {
+            float cP, cY, wP, wY;
+            bool ok = applyAimRotation(playerController, cameraView.Location, bestTgt,
+                                       (float)request.options.aimingSpeed, request.options.Smoothing,
+                                       cP, cY, wP, wY);
+            static int aimLogTick = 0;
+            if ((aimLogTick++ % 90) == 0)
+                grso_log("AIM ok=%d cr=(%.2f,%.2f) pov=(%.2f,%.2f) want=(%.2f,%.2f) firing=%d ads=%d",
+                         (int)ok, cP, cY, cameraView.Rotation.Pitch, cameraView.Rotation.Yaw, wP, wY,
+                         (int)selfFiring, (int)selfADS);
+        }
 
         resp.Success = resp.PlayerCount > 0;
         if (!grso_send(&resp, sizeof(resp))) {

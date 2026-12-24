@@ -150,6 +150,7 @@ public class OverlayService extends Service {
         // Aim FOV circle (screen centre, radius = aim range in px)
         volatile boolean aimOn, showFov;
         volatile float   fovR = 300f;
+        private static volatile boolean drawErrLogged = false;
 
         private static final float COUNT_RADIUS_M = 300f;
         private static final int   COL_ENEMY_VIS = Color.GREEN;
@@ -207,9 +208,14 @@ public class OverlayService extends Service {
 
         @Override protected void onDraw(Canvas c) {
             super.onDraw(c);
-            if (!isConnected()) { postInvalidateDelayed(100); return; }
             float density = getResources().getDisplayMetrics().density;
             int sw = getWidth(), sh = getHeight();
+            if (!isConnected()) {
+                // Still show the counter pill (as "Waiting") so the toggle is visibly working
+                if (showCounter) drawCounter(c, 0, 0, density, sh * 0.10f, 28f * density, false);
+                postInvalidateDelayed(100);
+                return;
+            }
 
             // Counter pill is top-centre; ESP lines start from its bottom edge.
             float pillH  = 28f * density;
@@ -222,6 +228,7 @@ public class OverlayService extends Service {
             boolean[] arrowBot = new boolean[count];
             int arrowCount = 0;
 
+            try {
             for (int i = 0; i < count; i++) {
                 float[] head = getHeadPos(i);
                 float[] root = getRootPos(i);
@@ -283,13 +290,17 @@ public class OverlayService extends Service {
                 if (showDist)
                     c.drawText(String.format("%.0f M", dist), rx, bottom + Math.max(bh * 0.06f, 4f * density) + ts, pText);
             }
+            } catch (RuntimeException ex) {
+                // One bad player must not stop the frame (and the counter) from drawing
+                if (!drawErrLogged) { drawErrLogged = true; ZKLog.err("onDraw", ex); }
+            }
 
             if (aimOn && showFov && fovR > 0f)
                 c.drawCircle(sw / 2f, sh / 2f, fovR, pFov);
             if (showAlert)
                 for (int k = 0; k < arrowCount; k++) drawEdgeArrow(c, arrows[k], arrowBot[k], density);
             if (showCounter)
-                drawCounter(c, enemies, bots, density, pillCy, pillH);
+                drawCounter(c, enemies, bots, density, pillCy, pillH, true);
             postInvalidateDelayed(16);
         }
 
@@ -313,12 +324,15 @@ public class OverlayService extends Service {
         }
 
         // Top-centre pill. States: Clear | Enemy - N | Bot - N | Enemy - N  Bot - M
-        private void drawCounter(Canvas c, int enemies, int bots, float density, float cy, float h) {
+        private void drawCounter(Canvas c, int enemies, int bots, float density, float cy, float h,
+                                 boolean connected) {
             pCounter.setTextSize(h * 0.55f);
             pSep.setTextSize(h * 0.55f);
             java.util.ArrayList<String> parts = new java.util.ArrayList<>();
             java.util.ArrayList<Integer> dots = new java.util.ArrayList<>();
-            if (enemies == 0 && bots == 0) {
+            if (!connected) {
+                parts.add("Waiting"); dots.add(Color.GRAY);
+            } else if (enemies == 0 && bots == 0) {
                 parts.add("Clear"); dots.add(Color.GREEN);
             } else {
                 if (enemies > 0) { parts.add("Enemy - " + enemies); dots.add(Color.RED); }
@@ -739,16 +753,16 @@ public class OverlayService extends Service {
         });
         addSlider(main, "Max distance", "aim_dist", 10, 500, 200, 1f, "%.0f m", true,
                   v -> distances((float) v));
-        addSlider(main, "Smoothness", "aim_smooth", 10, 100, 10, 0.1f, "%.1f", true,
-                  v -> Smoothness(v / 10f));
+        addSlider(main, "Smoothness", "aim_smooth", 1, 10, 4, 1f, "%.0f", true,
+                  v -> Smoothness((float) v));
         addSlider(main, "Aim speed", "aim_speed", 10, 300, 100, 1f, "%.0f", true,
                   v -> AimingSpeed((float) v));
 
         LinearLayout opt = card(page, "OPTIONS");
         addToggle(opt, "Ignore bots", "Aim only at real players", "aim_nobot", false,
                   on -> SettingAim(3, on));
-        addToggle(opt, "Aim touch (experimental)", "Not active yet: needs root for touch input",
-                  "aim_touch", false, on -> SettingAim(2, on));
+        addToggle(opt, "Only while firing", "Aims only while the fire button is held",
+                  "aim_touch", true, on -> SettingAim(2, on));
         addToggle(opt, "Show FOV circle", null, "aim_fov", true, on -> {
             if (espView != null) espView.showFov = on;
         });
