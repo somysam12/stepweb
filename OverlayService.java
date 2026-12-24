@@ -548,7 +548,12 @@ public class OverlayService extends Service {
         container.addView(iconView);
 
         // ── Menu panel (shown when expanded) ──────────────────────────────
-        menuPanel = buildMenuPanel();
+        try {
+            menuPanel = buildMenuPanel();
+        } catch (Exception e) {
+            ZKLog.err("buildMenuPanel", e);
+            menuPanel = new View(this);   // keep the icon working even if the menu fails
+        }
         menuPanel.setVisibility(View.GONE);
         container.addView(menuPanel);
 
@@ -626,11 +631,12 @@ public class OverlayService extends Service {
             buildMemoryTab()
         };
         // scroll wrap
-        ScrollView[] scrolls = new ScrollView[4];
+        final int nTabs = tabNames.length;
+        ScrollView[] scrolls = new ScrollView[nTabs];
         LinearLayout contentHolder = new LinearLayout(this);
         contentHolder.setOrientation(LinearLayout.VERTICAL);
 
-        for (int i = 0; i < 4; i++) {
+        for (int i = 0; i < nTabs; i++) {
             ScrollView sv = new ScrollView(this);
             sv.addView(tabContents[i]);
             sv.setVisibility(i == 0 ? View.VISIBLE : View.GONE);
@@ -638,8 +644,8 @@ public class OverlayService extends Service {
             contentHolder.addView(sv);
         }
 
-        TextView[] navBtns = new TextView[4];
-        for (int i = 0; i < 4; i++) {
+        TextView[] navBtns = new TextView[nTabs];
+        for (int i = 0; i < nTabs; i++) {
             final int idx = i;
             TextView nb = new TextView(this);
             nb.setText(tabNames[i]);
@@ -651,7 +657,7 @@ public class OverlayService extends Service {
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1);
             nb.setLayoutParams(lp);
             nb.setOnClickListener(v -> {
-                for (int j = 0; j < 4; j++) {
+                for (int j = 0; j < nTabs; j++) {
                     scrolls[j].setVisibility(j == idx ? View.VISIBLE : View.GONE);
                     navBtns[j].setTextColor(j == idx ? 0xFFFF4500 : 0xFFAAAAAA);
                 }
