@@ -323,23 +323,23 @@ public class OverlayService extends Service {
                 String[] vn = getVehicleNames();
                 if (vi != null && vn != null) {
                     pText.setColor(Color.rgb(120, 220, 255));
-                    float lineH = pText.getTextSize() * 1.2f;
+                    // Nearest first. A label that would overlap a nearer one is skipped, not moved.
+                    Integer[] order = new Integer[vn.length];
+                    for (int i = 0; i < order.length; i++) order[i] = i;
+                    final float[] dists = new float[vn.length];
+                    for (int i = 0; i < vn.length && i * 4 + 3 < vi.length; i++) dists[i] = vi[i * 4 + 3];
+                    java.util.Arrays.sort(order, (p, q) -> Float.compare(dists[p], dists[q]));
                     java.util.ArrayList<android.graphics.RectF> placed = new java.util.ArrayList<>();
-                    for (int i = 0; i < vn.length && i * 4 + 3 < vi.length; i++) {
-                        if (vi[i * 4 + 2] < 0.5f) continue;
-                        String label = String.format("%s  %.0f m", vn[i], vi[i * 4 + 3]);
-                        float x = vi[i * 4], y = vi[i * 4 + 1];
+                    for (int idx : order) {
+                        if (idx * 4 + 3 >= vi.length || vi[idx * 4 + 2] < 0.5f) continue;
+                        String label = String.format("%s  %.0f m", vn[idx], vi[idx * 4 + 3]);
+                        float x = vi[idx * 4], y = vi[idx * 4 + 1];
                         float hw = pText.measureText(label) / 2f + 2f;
                         float asc = pText.getTextSize();
-                        android.graphics.RectF r = null;
-                        // Move the label down until it does not overlap an already placed label
-                        for (int t = 0; t < 8; t++) {
-                            r = new android.graphics.RectF(x - hw, y - asc, x + hw, y + asc * 0.25f);
-                            boolean hit = false;
-                            for (android.graphics.RectF p : placed) if (android.graphics.RectF.intersects(p, r)) { hit = true; break; }
-                            if (!hit) break;
-                            y += lineH;
-                        }
+                        android.graphics.RectF r = new android.graphics.RectF(x - hw, y - asc, x + hw, y + asc * 0.25f);
+                        boolean hit = false;
+                        for (android.graphics.RectF p : placed) if (android.graphics.RectF.intersects(p, r)) { hit = true; break; }
+                        if (hit) continue;
                         placed.add(r);
                         c.drawText(label, x, y, pText);
                     }
