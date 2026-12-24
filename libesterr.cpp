@@ -174,6 +174,27 @@ Java_com_zero_esterfucks_OverlayService_getReady(JNIEnv*, jclass, jint w, jint h
     g_threadStarted = pthread_create(&g_thread, nullptr, socketThread, nullptr) == 0;
 }
 
+JNIEXPORT jboolean JNICALL
+Java_com_zero_esterfucks_OverlayService_isPlayerVisible(JNIEnv*, jclass, jint idx) {
+    if (idx < 0 || idx >= MAX_PLAYERS) return false;
+    return (jboolean)g_resp.Players[idx].isVisible;
+}
+
+JNIEXPORT jfloat JNICALL
+Java_com_zero_esterfucks_OverlayService_getPlayerDepth(JNIEnv*, jclass, jint idx) {
+    if (idx < 0 || idx >= MAX_PLAYERS) return 0.f;
+    return g_resp.Players[idx].ScreenDepth;
+}
+
+JNIEXPORT jfloatArray JNICALL
+Java_com_zero_esterfucks_OverlayService_getPlayerViewDir(JNIEnv* env, jclass, jint idx) {
+    jfloatArray arr = env->NewFloatArray(2);
+    if (idx < 0 || idx >= MAX_PLAYERS) return arr;
+    float v[2] = { g_resp.Players[idx].ViewDir.x, g_resp.Players[idx].ViewDir.y };
+    env->SetFloatArrayRegion(arr, 0, 2, v);
+    return arr;
+}
+
 JNIEXPORT void JNICALL
 Java_com_zero_esterfucks_OverlayService_setScreenSize(JNIEnv*, jclass, jint w, jint h) {
     g_screenW = w;

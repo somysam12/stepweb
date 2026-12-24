@@ -134,6 +134,18 @@ static void decodeNameCodes(const char* enc, char* out, size_t cap) {
     out[o] = '\0';
 }
 
+// Camera-space components of a world point: right (X), up (Y), forward depth (Z).
+static void viewSpace(const CameraView& cv, Vec3 w, float& right, float& up, float& fwd) {
+    FMatrix m = RotToMatrix(cv.Rotation);
+    Vec3 ax(m.M[0][0], m.M[0][1], m.M[0][2]);
+    Vec3 ay(m.M[1][0], m.M[1][1], m.M[1][2]);
+    Vec3 az(m.M[2][0], m.M[2][1], m.M[2][2]);
+    Vec3 d = w - cv.Location;
+    right = Vec3::Dot(d, ay);
+    up    = Vec3::Dot(d, az);
+    fwd   = Vec3::Dot(d, ax);
+}
+
 static struct Vec2 GetBonePosGRSO(uintptr_t pBase, int boneIdx, CameraView& cv) {
     uintptr_t boneAddr = getA(pBase + OffsetsAll64::Mesh);
     struct D3DMatrix baseMatrix = getOMatrix(boneAddr + OffsetsAll64::FixAttachInfoList + 0x10);
@@ -372,24 +384,33 @@ static void* grsoThreadFunc(void*) {
                 float EntityRender  = getF(Mesh + OffsetsAll64::LastRenderTime);
 
                 Vec3 ObjPos = GetBoneFromIdxGRSO(pBase, 6);
-                Vec2 headSc = World2ScreenMain(cameraView, ObjPos);
-                if (headSc.X < -50 || headSc.X > width + 100) continue;
+                // Off-screen players are kept: the overlay counts them and draws arrows for them.
 
                 float LocalRender = LocalMesh ? getF(LocalMesh + OffsetsAll64::LastRenderTime) : -1.0f;
                 data->isVisible   = (EntityRender == LocalRender);
                 vm_readv(pBase + OffsetsAll64::NearDeathBreath, &data->Healthy, sizeof(data->Healthy));
-                vm_readv(pBase + OffsetsAll64::bIsAI, &data->isBot, sizeof(data->isBot));
+                // Bot = engine AI flag OR a known bot/training actor class.
+                // (Training dummies and metro AI do not always set bIsAI.)
+                bool aiFlag = false;
+                vm_readv(pBase + OffsetsAll64::bIsAI, &aiFlag, sizeof(aiFlag));
+                data->isBot = aiFlag || isTrain || isMetro || strstr(name, "AI") ||
+                              strstr(name, "Taget") || strstr(name, "Robot");
                 if (request.options.ignoreAi && data->isBot) continue;
 
-                if (!data->isBot) {
-                    decodeNameCodes(getNameByte(getA(pBase + OffsetsAll64::PlayerName)),
-                                    data->PlayerNameByte, sizeof(data->PlayerNameByte));
-                    if (strlen(data->PlayerNameByte) < 4) continue;
-                } else {
-                    strcpy(data->PlayerNameByte, "BOT");
-                }
+                decodeNameCodes(getNameByte(getA(pBase + OffsetsAll64::PlayerName)),
+                                data->PlayerNameByte, sizeof(data->PlayerNameByte));
+                if (!data->isBot && strlen(data->PlayerNameByte) < 4) continue;
+                if (data->PlayerNameByte[0] == '\0') strcpy(data->PlayerNameByte, "BOT");
 
                 data->HeadLocation  = World2Screen(cameraView, ObjPos);
+                {
+                    float right, up, fwd;
+                    viewSpace(cameraView, ObjPos, right, up, fwd);
+                    float vlen = sqrtf(right * right + up * up);
+                    data->ScreenDepth = fwd;
+                    data->ViewDir.X   = vlen > 0.f ? right / vlen : 0.f;
+                    data->ViewDir.Y   = vlen > 0.f ? up / vlen    : 1.f;
+                }
                 data->RadarLocation = World2RadarRound(CameraCache, ObjPos,
                     {(float)(width / 4), (float)(height / 4)}, request.radarSize);
                 data->Distance      = getDistance(MyPos, ObjPos);

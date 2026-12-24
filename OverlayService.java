@@ -10,6 +10,7 @@ import android.content.SharedPreferences;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
+import android.graphics.Path;
 import android.graphics.PixelFormat;
 import android.graphics.Typeface;
 import android.graphics.Point;
@@ -119,6 +120,9 @@ public class OverlayService extends Service {
     public static native float   getPlayerDistance(int idx);
     public static native boolean isPlayerKnocked(int idx);
     public static native boolean isPlayerBot(int idx);
+    public static native boolean isPlayerVisible(int idx);
+    public static native float   getPlayerDepth(int idx);
+    public static native float[] getPlayerViewDir(int idx);
     public static native String  getPlayerName(int idx);
     public static native float[] getHeadPos(int idx);
     public static native float[] getRootPos(int idx);
@@ -138,46 +142,44 @@ public class OverlayService extends Service {
 
     // ── ESP canvas ───────────────────────────────────────────────────────────
     private static class ESPView extends View {
-        // Visual flags — set from menu AND restored from prefs on startup
+        // Visual flags, set from the menu and restored from prefs on startup
         boolean showLine, showBox, showSkel, showDist, showHealth, showName;
-        boolean showHeadDot, showAlert, showWeapon, showGrenade, showVehicle, showLootBox;
+        boolean showHeadDot, showAlert, showCounter;
 
-        private final Paint pLine    = mk(Color.RED,    2f,   false);
-        private final Paint pBox     = mk(Color.GREEN,  1.5f, false);
-        private final Paint pSkel    = mk(Color.WHITE,  1.5f, false);
-        private final Paint pHealth  = mk(Color.GREEN,  3f,   false);
-        private final Paint pKnock   = mk(Color.YELLOW, 3f,   false);
-        private final Paint pHeadDot = mk(Color.CYAN,   4f,   true);
+        private static final float COUNT_RADIUS_M = 300f;
+        private static final int   COL_ENEMY_VIS = Color.GREEN;
+        private static final int   COL_ENEMY_HID = Color.RED;
+        private static final int   COL_BOT_VIS   = Color.WHITE;
+        private static final int   COL_BOT_HID   = Color.BLACK;
+
+        private final Paint pStroke  = mk(Color.WHITE, 2f,   false);
+        private final Paint pSkel    = mk(Color.WHITE, 1.5f, false);
+        private final Paint pBox     = mk(Color.CYAN,  1.5f, false);
+        private final Paint pHeadDot = mk(Color.YELLOW, 0f,  true);
+        private final Paint pHpBg    = mk(Color.argb(150, 0, 0, 0), 0f, true);
+        private final Paint pHpFill  = mk(Color.GREEN, 0f,   true);
+        private final Paint pHpOut   = mk(Color.BLACK, 1.5f, false);
         private final Paint pText;
-        private final Paint pTextCenter;
-        private final Paint pAlert;
-        private final Paint pBotLine = mk(Color.WHITE, 2f,   false);
-        private final Paint pBotBox  = mk(Color.WHITE, 1.5f, false);
-        private final Paint pBg      = mk(Color.argb(170, 0, 0, 0), 0f, true);
+        private final Paint pArrow   = mk(Color.RED, 0f, true);
+        private final Paint pPill    = mk(Color.argb(170, 0, 0, 0), 0f, true);
         private final Paint pCounter;
         private final Paint pSep;
         private final Paint pDot     = mk(Color.RED, 0f, true);
-        private static final float COUNT_RADIUS_M = 300f;
 
         ESPView(Context c) {
             super(c);
             setBackgroundColor(Color.TRANSPARENT);
             pText = new Paint();
             pText.setColor(Color.WHITE);
-            pText.setTextSize(26f);
             pText.setAntiAlias(true);
+            pText.setTextAlign(Paint.Align.CENTER);
             pText.setShadowLayer(3, 0, 0, Color.BLACK);
-            pTextCenter = new Paint(pText);
-            pTextCenter.setTextAlign(Paint.Align.CENTER);
             pCounter = new Paint(pText);
+            pCounter.setTextAlign(Paint.Align.LEFT);
             pCounter.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
             pSep = new Paint(pText);
+            pSep.setTextAlign(Paint.Align.LEFT);
             pSep.setColor(Color.GRAY);
-            pAlert = new Paint();
-            pAlert.setColor(Color.RED);
-            pAlert.setTextSize(28f);
-            pAlert.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
-            pAlert.setAntiAlias(true);
         }
 
         private static Paint mk(int col, float w, boolean fill) {
@@ -192,85 +194,138 @@ public class OverlayService extends Service {
             setScreenSize(Math.max(w, h), Math.min(w, h));
         }
 
+        private static int lineColor(boolean bot, boolean visible) {
+            if (bot) return visible ? COL_BOT_VIS : COL_BOT_HID;
+            return visible ? COL_ENEMY_VIS : COL_ENEMY_HID;
+        }
+
         @Override protected void onDraw(Canvas c) {
             super.onDraw(c);
             if (!isConnected()) { postInvalidateDelayed(100); return; }
             float density = getResources().getDisplayMetrics().density;
+            int sw = getWidth(), sh = getHeight();
+
+            // Counter pill is top-centre; ESP lines start from its bottom edge.
+            float pillH  = 28f * density;
+            float pillCy = sh * 0.10f;
+            float anchorX = sw / 2f, anchorY = pillCy + pillH / 2f;
+
             int count = getPlayerCount();
             int enemies = 0, bots = 0;
+            float[][] arrows = new float[count][];
+            int arrowCount = 0;
+
             for (int i = 0; i < count; i++) {
                 float[] head = getHeadPos(i);
                 float[] root = getRootPos(i);
                 if (head == null || root == null) continue;
+                float dist   = getPlayerDistance(i);
+                boolean bot  = isPlayerBot(i);
+                boolean knock= isPlayerKnocked(i);
+                boolean vis  = isPlayerVisible(i);
+                boolean inRadius = dist <= COUNT_RADIUS_M;
+                if (inRadius) { if (bot) bots++; else enemies++; }
+
+                // Edge arrow for each enemy in range (not bots, not knocked)
+                if (showAlert && inRadius && !bot && !knock) {
+                    float[] dir = getPlayerViewDir(i);
+                    if (dir != null && arrowCount < arrows.length) arrows[arrowCount++] = dir;
+                }
+
+                // Behind the camera: nothing to draw on the body
+                if (getPlayerDepth(i) <= 1f) continue;
+
                 float hx = head[0], hy = head[1], rx = root[0], ry = root[1];
-                if (hx == 0 && hy == 0) continue;
-                float dist = getPlayerDistance(i);
-                boolean bot   = isPlayerBot(i);
-                boolean knock = isPlayerKnocked(i);
-                if (dist <= COUNT_RADIUS_M) { if (bot) bots++; else enemies++; }
-
                 float bh = Math.abs(ry - hy);
+                if (bh < 2f) continue;
                 float bw = bh / 2.5f;
-                Paint lineColor = knock ? pKnock : (bot ? pBotLine : pLine);
-                Paint boxColor  = knock ? pKnock : (bot ? pBotBox  : pBox);
+                float top = Math.min(hy, ry), bottom = Math.max(hy, ry);
+                if (hx + bw / 2 < 0 || hx - bw / 2 > sw || bottom < 0 || top > sh) continue;
 
-                if (showLine)
-                    c.drawLine(getWidth() / 2f, 0f, hx, hy, lineColor);
-                if (showBox)
-                    c.drawRect(hx - bw / 2, hy, hx + bw / 2, ry, boxColor);
+                int col = lineColor(bot, vis);
+                if (showLine) {
+                    pStroke.setColor(col);
+                    c.drawLine(anchorX, anchorY, hx, hy, pStroke);
+                }
                 if (showSkel && hasBones(i)) {
                     float[] b = getBones(i);
-                    if (b != null && b.length == 34) drawSkel(c, b);
+                    if (b != null && b.length == 34) drawSkel(c, b, col);
                 }
+                if (showBox)
+                    c.drawRect(hx - bw / 2, top, hx + bw / 2, bottom, pBox);
                 if (showHeadDot)
-                    c.drawCircle(hx, hy, 5f, pHeadDot);
+                    c.drawCircle(hx, hy, 3.5f * density, pHeadDot);
+
+                // Labels scale with the body size so they stay attached to the head at any distance
+                float ts = Math.max(9f * density, Math.min(18f * density, bh * 0.10f));
+                pText.setTextSize(ts);
+                float hpH = Math.max(3f * density, Math.min(6f * density, bh * 0.04f));
+                float hpW = Math.max(24f * density, Math.min(60f * density, bw * 1.1f));
+                float hpTop = hy - Math.max(bh * 0.08f, 3f * density) - hpH;
+
                 if (showHealth) {
                     float hp = Math.max(0f, Math.min(100f, getPlayerHealth(i)));
-                    float barW = Math.max(40f * density, bw), barH = 5f * density;
-                    float barTop = hy - 46f * density;
-                    c.drawRect(hx - barW / 2, barTop, hx + barW / 2, barTop + barH, pBg);
-                    c.drawRect(hx - barW / 2, barTop, hx - barW / 2 + barW * hp / 100f, barTop + barH,
-                               knock ? pKnock : pHealth);
+                    c.drawRect(hx - hpW / 2, hpTop, hx + hpW / 2, hpTop + hpH, pHpBg);
+                    pHpFill.setColor(hp <= 33f ? Color.RED : hp <= 66f ? Color.YELLOW : Color.GREEN);
+                    c.drawRect(hx - hpW / 2, hpTop, hx - hpW / 2 + hpW * hp / 100f, hpTop + hpH, pHpFill);
+                    c.drawRect(hx - hpW / 2, hpTop, hx + hpW / 2, hpTop + hpH, pHpOut);
                 }
                 if (showName) {
                     String n = getPlayerName(i);
-                    String label = (i + 1) + ": " + (n != null && !n.isEmpty() ? n : "?");
-                    c.drawText(label, hx, hy - 52f * density, pTextCenter);
+                    String label = (i + 1) + ": " + (n != null && !n.isEmpty() ? n : (bot ? "BOT" : "?"));
+                    c.drawText(label, hx, hpTop - 3f * density, pText);
                 }
                 if (showDist)
-                    c.drawText(String.format("%.0f M", dist), rx, ry + 22f * density, pTextCenter);
-                if (showAlert && !bot && !knock)
-                    c.drawText("!", hx + bw / 2 + 4, hy + 10, pAlert);
+                    c.drawText(String.format("%.0f M", dist), rx, bottom + Math.max(bh * 0.06f, 4f * density) + ts, pText);
             }
-            drawCounter(c, enemies, bots, density);
+
+            if (showAlert)
+                for (int k = 0; k < arrowCount; k++) drawEdgeArrow(c, arrows[k], density);
+            if (showCounter)
+                drawCounter(c, enemies, bots, density, pillCy, pillH);
             postInvalidateDelayed(16);
         }
 
-        private void drawCounter(Canvas c, int enemies, int bots, float density) {
-            float h = 28f * density;
-            float cy = getHeight() * 0.10f;
+        // Arrow on a rectangle inset from the screen edges, pointing toward the enemy's direction
+        private void drawEdgeArrow(Canvas c, float[] d, float density) {
+            float ex = d[0], ey = -d[1];          // camera right = +x, camera up = screen -y
+            float cx = getWidth() / 2f, cy = getHeight() / 2f;
+            float hx = cx - 48f * density, hy = cy - 48f * density;
+            float sx = Math.abs(ex) > 1e-6f ? hx / Math.abs(ex) : Float.MAX_VALUE;
+            float sy = Math.abs(ey) > 1e-6f ? hy / Math.abs(ey) : Float.MAX_VALUE;
+            float s  = Math.min(sx, sy);
+            float px = cx + ex * s, py = cy + ey * s;
+            float size = 14f * density;
+            Path p = new Path();
+            p.moveTo(px + ex * size, py + ey * size);
+            p.lineTo(px - ex * size * 0.5f - ey * size * 0.7f, py - ey * size * 0.5f + ex * size * 0.7f);
+            p.lineTo(px - ex * size * 0.5f + ey * size * 0.7f, py - ey * size * 0.5f - ex * size * 0.7f);
+            p.close();
+            c.drawPath(p, pArrow);
+        }
+
+        // Top-centre pill. States: Clear | Enemy - N | Bot - N | Enemy - N  Bot - M
+        private void drawCounter(Canvas c, int enemies, int bots, float density, float cy, float h) {
             pCounter.setTextSize(h * 0.55f);
             pSep.setTextSize(h * 0.55f);
             java.util.ArrayList<String> parts = new java.util.ArrayList<>();
             java.util.ArrayList<Integer> dots = new java.util.ArrayList<>();
             if (enemies == 0 && bots == 0) {
-                parts.add("CLEAR"); dots.add(0);
-                pCounter.setColor(Color.GREEN);
+                parts.add("Clear"); dots.add(Color.GREEN);
             } else {
-                pCounter.setColor(Color.WHITE);
-                if (enemies > 0) { parts.add("Player - " + enemies); dots.add(Color.RED); }
-                if (bots > 0)    { parts.add("Bot - " + bots);       dots.add(Color.WHITE); }
+                if (enemies > 0) { parts.add("Enemy - " + enemies); dots.add(Color.RED); }
+                if (bots > 0)    { parts.add("Bot - " + bots);      dots.add(Color.WHITE); }
             }
             float gap = h * 0.25f, dotR = h * 0.18f;
             float total = 0;
             for (int k = 0; k < parts.size(); k++) {
                 if (k > 0) total += gap * 2 + pSep.measureText("|");
-                total += (dots.get(k) != 0 ? dotR * 2 + gap : 0) + pCounter.measureText(parts.get(k));
+                total += dotR * 2 + gap + pCounter.measureText(parts.get(k));
             }
             float pad = h * 0.7f;
             float left = getWidth() / 2f - (total + pad * 2) / 2f;
             c.drawRoundRect(new android.graphics.RectF(left, cy - h / 2, left + total + pad * 2, cy + h / 2),
-                            h / 2, h / 2, pBg);
+                            h / 2, h / 2, pPill);
             float baseY = cy - (pCounter.descent() + pCounter.ascent()) / 2f;
             float x = left + pad;
             for (int k = 0; k < parts.size(); k++) {
@@ -278,17 +333,16 @@ public class OverlayService extends Service {
                     c.drawText("|", x + gap, baseY, pSep);
                     x += gap * 2 + pSep.measureText("|");
                 }
-                if (dots.get(k) != 0) {
-                    pDot.setColor(dots.get(k));
-                    c.drawCircle(x + dotR, cy, dotR, pDot);
-                    x += dotR * 2 + gap;
-                }
+                pDot.setColor(dots.get(k));
+                c.drawCircle(x + dotR, cy, dotR, pDot);
+                x += dotR * 2 + gap;
+                pCounter.setColor(Color.WHITE);
                 c.drawText(parts.get(k), x, baseY, pCounter);
                 x += pCounter.measureText(parts.get(k));
             }
         }
 
-        private void drawSkel(Canvas c, float[] b) {
+        private void drawSkel(Canvas c, float[] b, int col) {
             // pairs of bone indices: each index = bone*2 (x at i, y at i+1)
             // order in b[]: head,neck,chest,pelvis,lSh,rSh,lElb,rElb,lWr,rWr,lTh,rTh,lKn,rKn,lAn,rAn,root
             int[][] pairs = {
@@ -298,6 +352,7 @@ public class OverlayService extends Service {
                 {6,20},{6,22},{20,24},{24,28},      // chest-lTh-lKn-lAn
                 {22,26},{26,30}                     // rTh-rKn-rAn
             };
+            pSkel.setColor(col);
             for (int[] p : pairs) {
                 int i1 = p[0], i2 = p[1];
                 if (b[i1]==0 && b[i1+1]==0) continue;
@@ -446,10 +501,7 @@ public class OverlayService extends Service {
         espView.showName    = cfg("isName");
         espView.showHeadDot = cfg("ishead");
         espView.showAlert   = cfg("isalert");
-        espView.showWeapon  = cfg("isweapon");
-        espView.showGrenade = cfg("isthrow");
-        espView.showVehicle = cfg("iscar");
-        espView.showLootBox = cfg("islootbox");
+        espView.showCounter = cfg("iscounter");
         ZKLog.log("ESPView flags restored: line=" + espView.showLine
                   + " box=" + espView.showBox
                   + " skel=" + espView.showSkel
@@ -508,16 +560,16 @@ public class OverlayService extends Service {
     }
 
     private View buildIcon() {
+        // Transparent floating logo: no background, just the name
         TextView tv = new TextView(this);
         tv.setText("ZK");
-        tv.setTextColor(Color.WHITE);
-        tv.setTextSize(14);
+        tv.setTextColor(0xFFFF4500);
+        tv.setTextSize(16);
         tv.setTypeface(null, Typeface.BOLD);
         tv.setGravity(Gravity.CENTER);
-        tv.setBackgroundColor(0xCC000000);
-        tv.setPadding(18, 18, 18, 18);
-        // round-ish appearance
-        tv.setBackground(roundBg(0xCC000000, 0xFFFF4500, 36));
+        tv.setShadowLayer(6, 0, 0, Color.BLACK);
+        tv.setPadding(8, 8, 8, 8);
+        tv.setBackground(null);
         return tv;
     }
 
@@ -566,16 +618,14 @@ public class OverlayService extends Service {
         root.addView(header);
 
         // ── Tab nav ───────────────────────────────────────────────────────
-        String[] tabNames = {"Visual", "Aim", "Memory", "Skin"};
+        String[] tabNames = {"Visual", "Memory"};
         LinearLayout navRow = new LinearLayout(this);
         navRow.setOrientation(LinearLayout.HORIZONTAL);
         navRow.setBackgroundColor(0xFF111111);
 
         LinearLayout[] tabContents = {
             buildVisualTab(),
-            buildAimTab(),
-            buildMemoryTab(),
-            buildSkinTab()
+            buildMemoryTab()
         };
         // scroll wrap
         ScrollView[] scrolls = new ScrollView[4];
@@ -621,79 +671,22 @@ public class OverlayService extends Service {
 
     private LinearLayout buildVisualTab() {
         LinearLayout ll = tabLayout();
-        addChk(ll, "ESP Line",     "isline",     2,  false);
-        addChk(ll, "Box ESP",      "isBox",      3,  false);
-        addChk(ll, "Skeleton",     "isskeleton", 4,  false);
-        addChk(ll, "Distance",     "isdistance", 5,  false);
-        addChk(ll, "Health Bar",   "ishealth",   6,  false);
-        addChk(ll, "Name Tag",     "isName",     7,  false);
-        addChk(ll, "Head Dot",     "ishead",     8,  false);
-        addChk(ll, "Alert",        "isalert",    9,  false);
-        addChk(ll, "Weapon",       "isweapon",   10, false);
-        addChk(ll, "Throwables",   "isthrow",    11, false);
-        addChk(ll, "Loot Box",     "islootbox",  14, false);
-        addChk(ll, "Vehicle ESP",  "iscar",      12, false);
-        addChk(ll, "Weapon Icon",  "isweapico",  16, false);
-        addChk(ll, "No Bot",       "isnobot",    15, false);
-        addSeekI(ll, "Radar Size", "radarSize", 0, 300, 0, v -> RadarSize(v));
-        return ll;
-    }
-
-    private LinearLayout buildAimTab() {
-        LinearLayout ll = tabLayout();
-        addSwi(ll, "Aimbot",      "aimbot",    3, true);
-        addSwi(ll, "Touch Aim",   "touchaim",  2, false);
-        addSwi(ll, "Ignore Bot",  "aimnobot",  3, false);
-        addSwi(ll, "Prediction",  "predict",   4, false);
-        addSeekI(ll, "Range",     "getrangeAim",   0, 600, 300,  v -> Range(v));
-        addSeekI(ll, "Distance",  "Distances",     0, 500, 300,  v -> distances(v));
-        addSeekI(ll, "Aim Speed", "AimingSpeed",   1, 300, 100,  v -> AimingSpeed(v));
-        addSeekI(ll, "Smoothness","smoothness",    1, 100, 20,   v -> Smoothness(v));
-        addSeekI(ll, "Touch Size","touchsize",     0, 500, 300,  v -> TouchSize(v));
-        addSeekI(ll, "Touch X",   "posX",          0, 1080, 540, v -> TouchPosX(v));
-        addSeekI(ll, "Touch Y",   "posY",          0, 1920, 960, v -> TouchPosY(v));
+        addChk(ll, "ESP Line",      "isline",     2,  false);
+        addChk(ll, "Box ESP",       "isBox",      3,  false);
+        addChk(ll, "Skeleton",      "isskeleton", 4,  false);
+        addChk(ll, "Distance",      "isdistance", 5,  false);
+        addChk(ll, "Health Bar",    "ishealth",   6,  false);
+        addChk(ll, "Name Tag",      "isName",     7,  false);
+        addChk(ll, "Head Dot",      "ishead",     8,  false);
+        addChk(ll, "Alert Arrow",   "isalert",    9,  false);
+        addChk(ll, "Enemy Counter", "iscounter",  20, false);
         return ll;
     }
 
     private LinearLayout buildMemoryTab() {
         LinearLayout ll = tabLayout();
-        addSwi(ll, "Less Recoil",    "lessrecoil",  1, true);
-        addSwi(ll, "Small Crosshair","smallcross",  2, true);
-        addSwi(ll, "Wide View",      "wideview_sw", 4, true);
-        addSeekI(ll, "V-Recoil",   "getrecoilAim",  0, 100, 0, v -> recoil(v));
-        addSeekI(ll, "H-Recoil",   "getrecoilAim2", 0, 100, 0, v -> recoil2(v));
-        addSeekI(ll, "Recovery",   "getrecoilAim3", 0, 100, 0, v -> recoil3(v));
-        addSeekI(ll, "Wide View",  "getwideview",   0, 90,  0, v -> WideView(v));
-        return ll;
-    }
-
-    private LinearLayout buildSkinTab() {
-        LinearLayout ll = tabLayout();
-        // Outfit
-        addSectionLabel(ll, "— Outfit —");
-        String[] outfits = {"BloodRaven","GoldenPharaoh","Avalanche","Poseidon","ArcaneJester",
-            "Silvanus","Marmoris","Fiore","Ignis","WhiteMummy","Galadria","FlameWraith",
-            "Majestic","Bramble","Nether","Swan","Celestial","SnowStar","Arctic","Feral",
-            "Vampyra","Serene","Mercury","Luminous","Origin","Serpengleam","Shinobi","Foxy",
-            "Glacial","BoxerBolt","Dandy","Neptune","Noctum","Crimson"};
-        for (int i = 0; i < outfits.length; i++) {
-            final int code = i + 1;
-            addSkinChk(ll, outfits[i], "skin_" + code, () -> SkinHack(code));
-        }
-        // Bag
-        addSectionLabel(ll, "— Bag —");
-        String[] bags = {"Poseidon","Mystique","Ancient","Galadria","Alfheim"};
-        for (int i = 0; i < bags.length; i++) {
-            final int code = i + 1;
-            addSkinChk(ll, bags[i], "bag_" + code, () -> Skinbag(code));
-        }
-        // Helmet
-        addSectionLabel(ll, "— Helmet —");
-        String[] helmets = {"Inferno","Auric","Galadria","Shining","Kingdom"};
-        for (int i = 0; i < helmets.length; i++) {
-            final int code = i + 1;
-            addSkinChk(ll, helmets[i], "helmet_" + code, () -> Skinhelmet(code));
-        }
+        addSwi(ll, "Small Crosshair", "smallcross", 2, true);
+        addSeekI(ll, "Wide View",     "getwideview", 0, 90, 0, v -> WideView(v));
         return ll;
     }
 
@@ -745,10 +738,7 @@ public class OverlayService extends Service {
                 case 7:  espView.showName    = on; break;
                 case 8:  espView.showHeadDot = on; break;
                 case 9:  espView.showAlert   = on; break;
-                case 10: espView.showWeapon  = on; break;
-                case 11: espView.showGrenade = on; break;
-                case 12: espView.showVehicle = on; break;
-                case 14: espView.showLootBox = on; break;
+                case 20: espView.showCounter = on; break;
             }
             ZKLog.log("Feature SET: code=" + code + " espView.showLine=" + espView.showLine
                       + " showBox=" + espView.showBox + " showSkel=" + espView.showSkel);
@@ -776,16 +766,6 @@ public class OverlayService extends Service {
         row.addView(tv);
         row.addView(sw);
         ll.addView(row);
-    }
-
-    private void addSkinChk(LinearLayout ll, String label, String key, Cb0 apply) {
-        CheckBox cb = new CheckBox(this);
-        cb.setText(label);
-        cb.setTextColor(Color.WHITE);
-        cb.setTextSize(12);
-        cb.setChecked(cfg(key));
-        cb.setOnCheckedChangeListener((b, on) -> { cfg(key, on); apply.run(); });
-        ll.addView(cb);
     }
 
     private void addSeekI(LinearLayout ll, String label, String key,
