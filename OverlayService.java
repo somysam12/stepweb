@@ -146,6 +146,13 @@ public class OverlayService extends Service {
         private final Paint pGrenStroke = mk(Color.rgb(255, 70, 50), 2f, false);
         private final Paint pWarnBg     = mk(Color.argb(200, 20, 10, 12), 0f, true);
         private final Paint pWarnText   = new Paint();
+        private final Paint pWater      = new Paint();
+        private final Paint pExpiry     = new Paint();
+        private float[] lastGren;
+        private long    lastGrenMs;
+        private String  expiryCache = "";
+        private long    expiryMs;
+        private static final int GREN_STRIDE = 5 + 16 * 3;
         // Aim FOV circle (screen centre, radius = aim range in px)
         volatile boolean aimOn, showFov;
         volatile float   fovR = 300f;
@@ -302,10 +309,11 @@ public class OverlayService extends Service {
                 for (int k = 0; k < arrowCount; k++) drawEdgeArrow(c, arrows[k], arrowBot[k], density);
             if (showCounter)
                 drawCounter(c, enemies, bots, density, pillCy, pillH, true);
+            drawFooter(c, density);
             postInvalidateDelayed(16);
         }
 
-        // Vehicle labels, grenade blast circles, and a grenade warning under the counter pill
+        // Vehicle labels, and the grenade ring + warning
         private void drawVehiclesAndGrenades(Canvas c, float density, float warnTop) {
             if (showVehicle) {
                 float[] vi = getVehicleInfo();
@@ -320,30 +328,94 @@ public class OverlayService extends Service {
                     }
                 }
             }
-            if (showGrenade) {
-                float[] gi = getGrenadeInfo();
-                if (gi != null && gi.length >= 5) {
-                    float nearest = Float.MAX_VALUE;
-                    for (int i = 0; i + 4 < gi.length; i += 5) {
-                        nearest = Math.min(nearest, gi[i + 4]);
-                        if (gi[i + 2] < 0.5f || gi[i + 3] <= 1f) continue;
-                        c.drawCircle(gi[i], gi[i + 1], gi[i + 3], pGrenFill);
-                        c.drawCircle(gi[i], gi[i + 1], gi[i + 3], pGrenStroke);
-                    }
-                    if (nearest != Float.MAX_VALUE) {
-                        float w = 190f * density, h = 26f * density;
-                        float cx = getWidth() / 2f;
-                        android.graphics.RectF box = new android.graphics.RectF(cx - w / 2f, warnTop, cx + w / 2f, warnTop + h);
-                        c.drawRoundRect(box, h / 2f, h / 2f, pWarnBg);
-                        c.drawRoundRect(box, h / 2f, h / 2f, pGrenStroke);
-                        pWarnText.setColor(Color.rgb(255, 90, 70));
-                        pWarnText.setAntiAlias(true);
-                        pWarnText.setTextAlign(Paint.Align.CENTER);
-                        pWarnText.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
-                        pWarnText.setTextSize(h * 0.55f);
-                        c.drawText(String.format("GRENADE  %.0f m", nearest), cx, warnTop + h * 0.72f, pWarnText);
-                    }
-                }
+            if (showGrenade) drawGrenade(c, density, warnTop);
+        }
+
+        // Shows the nearest grenade while it exists, and keeps showing its last state for 1 s after the blast
+        private void drawGrenade(Canvas c, float density, float warnTop) {
+            long now = System.currentTimeMillis();
+            float[] gi = getGrenadeInfo();
+            float[] cur = null;
+            if (gi != null && gi.length >= GREN_STRIDE) {
+                int best = -1; float bestD = Float.MAX_VALUE;
+                for (int i = 0; i + GREN_STRIDE <= gi.length; i += GREN_STRIDE)
+                    if (gi[i + 4] < bestD) { bestD = gi[i + 4]; best = i; }
+                if (best >= 0) cur = java.util.Arrays.copyOfRange(gi, best, best + GREN_STRIDE);
+            }
+            if (cur != null) { lastGren = cur; lastGrenMs = now; }
+            else if (lastGren != null && now - lastGrenMs < 1000) cur = lastGren;
+            else { lastGren = null; return; }
+
+            // Ring on the ground around the grenade (only the points that are on screen)
+            Path ring = new Path();
+            boolean started = false, all = true;
+            for (int k = 0; k < 16; k++) {
+                int o = 5 + k * 3;
+                if (cur[o + 2] < 0.5f) { all = false; started = false; continue; }
+                if (!started) { ring.moveTo(cur[o], cur[o + 1]); started = true; }
+                else ring.lineTo(cur[o], cur[o + 1]);
+            }
+            if (all) { ring.close(); c.drawPath(ring, pGrenFill); }
+            if (started) c.drawPath(ring, pGrenStroke);
+
+            // Small warning pill under the enemy counter
+            float w = 150f * density, h = 20f * density;
+            float cx = getWidth() / 2f;
+            android.graphics.RectF box = new android.graphics.RectF(cx - w / 2f, warnTop, cx + w / 2f, warnTop + h);
+            c.drawRoundRect(box, h / 2f, h / 2f, pWarnBg);
+            c.drawRoundRect(box, h / 2f, h / 2f, pGrenStroke);
+            pWarnText.setColor(Color.rgb(255, 90, 70));
+            pWarnText.setAntiAlias(true);
+            pWarnText.setTextAlign(Paint.Align.CENTER);
+            pWarnText.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+            pWarnText.setTextSize(h * 0.55f);
+            c.drawText(String.format("GRENADE  %.0f m", cur[4]), cx, warnTop + h * 0.72f, pWarnText);
+        }
+
+        // Always-on footer: expiry (bottom-left, cyan) and watermark (bottom-right, yellow)
+        private void drawFooter(Canvas c, float density) {
+            float side = 22f * density, bottom = getHeight() - 14f * density;
+            float ts = 12f * density;
+            pExpiry.setColor(Color.rgb(0, 229, 255));
+            pExpiry.setTextSize(ts);
+            pExpiry.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+            pExpiry.setAntiAlias(true);
+            pExpiry.setShadowLayer(3f, 0, 0, Color.BLACK);
+            pExpiry.setTextAlign(Paint.Align.LEFT);
+            c.drawText(expiryText(), side, bottom, pExpiry);
+
+            pWater.setColor(Color.rgb(255, 212, 0));
+            pWater.setTextSize(ts);
+            pWater.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+            pWater.setAntiAlias(true);
+            pWater.setShadowLayer(3f, 0, 0, Color.BLACK);
+            pWater.setTextAlign(Paint.Align.RIGHT);
+            c.drawText("ZEROKILL | 4.7", getWidth() - side, bottom, pWater);
+        }
+
+        // Expiry text, refreshed every 5 s. Server value is read as IST.
+        private String expiryText() {
+            long now = System.currentTimeMillis();
+            if (now - expiryMs > 5000 || expiryCache.isEmpty()) {
+                expiryMs = now;
+                expiryCache = buildExpiry();
+            }
+            return expiryCache;
+        }
+
+        private String buildExpiry() {
+            try {
+                String raw = MainActivity.exdate();
+                if (raw == null || raw.isEmpty() || raw.equals("NULL")) return "Expiry: --";
+                java.util.TimeZone ist = java.util.TimeZone.getTimeZone("Asia/Kolkata");
+                java.text.SimpleDateFormat in = new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.US);
+                in.setTimeZone(ist);
+                java.util.Date d = in.parse(raw);
+                java.text.SimpleDateFormat out = new java.text.SimpleDateFormat("EEEE, yyyy-MM-dd, hh:mma z", java.util.Locale.US);
+                out.setTimeZone(ist);
+                return out.format(d);
+            } catch (Throwable t) {
+                return "Expiry: --";
             }
         }
 

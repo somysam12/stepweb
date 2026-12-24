@@ -10,6 +10,7 @@
  * Protocol: receive length-prefixed Request, build Response from game memory, send it.
  */
 
+#include <cctype>
 #include "INCLUDE/struct.h"      // Response, PlayerData, PlayerBone, Request, etc.
 #include "INCLUDE/CameraView.h"
 #include "INCLUDE/Offsets2.h"
@@ -160,17 +161,29 @@ static struct Vec2 GetBonePosGRSO(uintptr_t pBase, int boneIdx, CameraView& cv) 
 static const uintptr_t kRelLocOff   = 0x1E4;   // USceneComponent::RelativeLocation (reference SDK)
 static const float     kBlastRadiusCm = 500.f;  // placeholder impact radius: 5 m
 
+static bool containsCI(const char* hay, const char* needle) {
+    size_t nl = strlen(needle);
+    for (const char* p = hay; *p; p++) {
+        size_t i = 0;
+        while (i < nl && p[i] && tolower((unsigned char)p[i]) == tolower((unsigned char)needle[i])) i++;
+        if (i == nl) return true;
+    }
+    return false;
+}
+
 static const char* vehicleLabel(const char* n) {
-    if (strstr(n, "Controller") || strstr(n, "AIC")) return nullptr;
-    // Shape names from the reference SDK (ESTExtraVehicleShapeType)
+    if (containsCI(n, "Controller") || containsCI(n, "AIC")) return nullptr;
+    // Keys are matched case-insensitively. Order matters: specific keys first.
     static const struct { const char* key; const char* label; } kVeh[] = {
-        {"Motorbike", "Motorbike"}, {"Dacia", "Dacia"}, {"MiniBus", "Mini Bus"}, {"PickUp", "Pick Up"},
-        {"Buggy", "Buggy"}, {"UAZ", "UAZ"}, {"PG117", "PG117"}, {"Aquarail", "Aquarail"},
-        {"Mirado", "Mirado"}, {"Rony", "Rony"}, {"Scooter", "Scooter"}, {"SnowMobile", "Snow Mobile"},
-        {"TukTuk", "Tuk Tuk"}, {"SnowBike", "Snow Bike"}, {"Surfboard", "Surf Board"},
-        {"Snowboard", "Snow Board"}, {"UH60", "UH60"}, {"Amphibious", "Amphibious"}, {"LadaNiva", "Lada Niva"},
+        {"snowmobile", "Snow Mobile"}, {"snowbike", "Snow Bike"}, {"snowboard", "Snow Board"},
+        {"surfboard", "Surf Board"}, {"motorbike", "Motorbike"}, {"motorcycle", "Motorbike"},
+        {"sidecart", "Motorbike"}, {"dacia", "Dacia"}, {"minibus", "Mini Bus"}, {"pickup", "Pick Up"},
+        {"buggy", "Buggy"}, {"uaz", "UAZ"}, {"pg117", "PG117"}, {"aquarail", "Aquarail"},
+        {"mirado", "Mirado"}, {"rony", "Rony"}, {"scooter", "Scooter"}, {"tuktuk", "Tuk Tuk"},
+        {"tuk", "Tuk Tuk"}, {"uh60", "UH60"}, {"helic", "Helicopter"}, {"amphib", "Amphibious"},
+        {"niva", "Lada Niva"}, {"lada", "Lada Niva"},
     };
-    for (const auto& v : kVeh) if (strstr(n, v.key)) return v.label;
+    for (const auto& v : kVeh) if (containsCI(n, v.key)) return v.label;
     return nullptr;
 }
 
@@ -186,10 +199,11 @@ static bool isGrenadeName(const char* n) {
 static bool isInterestingName(const char* n) {
     static const char* kTok[] = {"Gren", "Frag", "Molo", "Veh", "Car", "Bike", "Cart", "Board",
                                  "Mobile", "Boat", "Truck", "Scoot", "Buggy", "Dacia"};
-    for (const char* t : kTok) if (strstr(n, t)) return true;
+    for (const char* t : kTok) if (containsCI(n, t)) return true;
     return false;
 }
 
+static const float kLabelLiftCm = 200.f;  // vehicle label sits above the body
 static const float kMaxVehicleM  = 400.f;   // ignore vehicles farther than this
 static const float kMaxGrenadeM  = 60.f;    // ignore grenade-like actors farther than this (pickups)
 
@@ -531,7 +545,9 @@ static void* grsoThreadFunc(void*) {
                             strncpy(v.VehicleName, vlabel, sizeof(v.VehicleName) - 1);
                             v.Location = loc;
                             v.Distance = dist;
-                            projectToScreen(cameraView, loc, (float)width, (float)height, v.Screen, v.OnScreen);
+                            Vec3 top = loc;
+                            top.Z += kLabelLiftCm;
+                            projectToScreen(cameraView, top, (float)width, (float)height, v.Screen, v.OnScreen);
                         }
                         if (nade && dist <= kMaxGrenadeM && !sameLocation(resp.Grenade, resp.GrenadeCount, loc)) {
                             GrenadeData& g = resp.Grenade[resp.GrenadeCount++];
@@ -539,12 +555,12 @@ static void* grsoThreadFunc(void*) {
                             g.Location = loc;
                             g.Distance = dist;
                             projectToScreen(cameraView, loc, (float)width, (float)height, g.Screen, g.OnScreen);
-                            if (g.OnScreen) {
-                                Vec3 edge = loc;
-                                edge.X += kBlastRadiusCm;
-                                Vec2 se = World2ScreenMain(cameraView, edge);
-                                g.ScreenRadius = hypotf(se.X - g.Screen.X, se.Y - g.Screen.Y);
+                            for (int k = 0; k < 16; k++) {
+                                float ang = k * (6.2831853f / 16.f);
+                                Vec3 p(loc.X + kBlastRadiusCm * cosf(ang), loc.Y + kBlastRadiusCm * sinf(ang), loc.Z);
+                                projectToScreen(cameraView, p, (float)width, (float)height, g.Ring[k], g.RingOn[k]);
                             }
+                            g.ScreenRadius = 0.f;
                         }
                     }
                 }

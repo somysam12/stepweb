@@ -297,19 +297,24 @@ Java_com_zero_esterfucks_OverlayService_getVehicleNames(JNIEnv* env, jclass) {
 
 JNIEXPORT jfloatArray JNICALL
 Java_com_zero_esterfucks_OverlayService_getGrenadeInfo(JNIEnv* env, jclass) {
+    // Per grenade: x, y, onScreen, radiusPx, distance, then 16 ring points (x, y, onScreen)
+    const int STRIDE = 5 + 16 * 3;
     int n = g_resp.GrenadeCount < 0 ? 0 : (g_resp.GrenadeCount > MAX_GRENADES ? MAX_GRENADES : g_resp.GrenadeCount);
-    jfloatArray arr = env->NewFloatArray(n * 5);
+    jfloatArray arr = env->NewFloatArray(n * STRIDE);
     if (n == 0) return arr;
-    float buf[MAX_GRENADES * 5];
+    float buf[MAX_GRENADES * STRIDE];
     for (int i = 0; i < n; i++) {
         const GrenadeData& g = g_resp.Grenade[i];
-        buf[i * 5 + 0] = g.Screen.x;
-        buf[i * 5 + 1] = g.Screen.y;
-        buf[i * 5 + 2] = (float)g.OnScreen;
-        buf[i * 5 + 3] = g.ScreenRadius;
-        buf[i * 5 + 4] = g.Distance;
+        float* o = buf + i * STRIDE;
+        o[0] = g.Screen.x; o[1] = g.Screen.y; o[2] = (float)g.OnScreen;
+        o[3] = g.ScreenRadius; o[4] = g.Distance;
+        for (int k = 0; k < 16; k++) {
+            o[5 + k * 3 + 0] = g.Ring[k].x;
+            o[5 + k * 3 + 1] = g.Ring[k].y;
+            o[5 + k * 3 + 2] = (float)g.RingOn[k];
+        }
     }
-    env->SetFloatArrayRegion(arr, 0, n * 5, buf);
+    env->SetFloatArrayRegion(arr, 0, n * STRIDE, buf);
     return arr;
 }
 
