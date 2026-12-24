@@ -153,6 +153,9 @@ public class OverlayService extends Service {
         private String  expiryCache = "";
         private long    expiryMs;
         private static final int GREN_STRIDE = 5 + 16 * 3;
+        private static final long GREN_STILL_MAX_MS = 4000L;  // a grenade that sits this long is a stale actor
+        private float stillX = -1e9f, stillY = -1e9f;
+        private long  stillSince;
         // Aim FOV circle (screen centre, radius = aim range in px)
         volatile boolean aimOn, showFov;
         volatile float   fovR = 300f;
@@ -320,11 +323,25 @@ public class OverlayService extends Service {
                 String[] vn = getVehicleNames();
                 if (vi != null && vn != null) {
                     pText.setColor(Color.rgb(120, 220, 255));
+                    float lineH = pText.getTextSize() * 1.2f;
+                    java.util.ArrayList<android.graphics.RectF> placed = new java.util.ArrayList<>();
                     for (int i = 0; i < vn.length && i * 4 + 3 < vi.length; i++) {
                         if (vi[i * 4 + 2] < 0.5f) continue;
-                        float yOff = (i % 3) * 13f * density;   // stagger so neighbouring labels do not overlap
-                        c.drawText(String.format("%s  %.0f m", vn[i], vi[i * 4 + 3]),
-                                   vi[i * 4], vi[i * 4 + 1] + yOff, pText);
+                        String label = String.format("%s  %.0f m", vn[i], vi[i * 4 + 3]);
+                        float x = vi[i * 4], y = vi[i * 4 + 1];
+                        float hw = pText.measureText(label) / 2f + 2f;
+                        float asc = pText.getTextSize();
+                        android.graphics.RectF r = null;
+                        // Move the label down until it does not overlap an already placed label
+                        for (int t = 0; t < 8; t++) {
+                            r = new android.graphics.RectF(x - hw, y - asc, x + hw, y + asc * 0.25f);
+                            boolean hit = false;
+                            for (android.graphics.RectF p : placed) if (android.graphics.RectF.intersects(p, r)) { hit = true; break; }
+                            if (!hit) break;
+                            y += lineH;
+                        }
+                        placed.add(r);
+                        c.drawText(label, x, y, pText);
                     }
                 }
             }
@@ -341,6 +358,13 @@ public class OverlayService extends Service {
                 for (int i = 0; i + GREN_STRIDE <= gi.length; i += GREN_STRIDE)
                     if (gi[i + 4] < bestD) { bestD = gi[i + 4]; best = i; }
                 if (best >= 0) cur = java.util.Arrays.copyOfRange(gi, best, best + GREN_STRIDE);
+            }
+            // A grenade that has not moved for GREN_STILL_MAX_MS is a stale actor, not a live grenade
+            if (cur != null) {
+                if (Math.abs(cur[0] - stillX) > 6f * density || Math.abs(cur[1] - stillY) > 6f * density) {
+                    stillX = cur[0]; stillY = cur[1]; stillSince = now;
+                }
+                if (now - stillSince > GREN_STILL_MAX_MS) { lastGren = null; cur = null; }
             }
             if (cur != null) { lastGren = cur; lastGrenMs = now; }
             else if (lastGren != null && now - lastGrenMs < 1000) cur = lastGren;

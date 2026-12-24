@@ -189,8 +189,11 @@ static const char* vehicleLabel(const char* n) {
 
 static bool isGrenadeName(const char* n) {
     if (!(strstr(n, "Grenade") || strstr(n, "Frag") || strstr(n, "Molotov"))) return false;
+    // Blast, fire, smoke and effect actors can stay in the world for seconds after the throw
     static const char* kBad[] = {"Predict", "Mark", "Pickup", "Loot", "Item", "Icon", "Drop", "UI",
-                                 "Widget", "Box", "Spawn", "Shop"};
+                                 "Widget", "Box", "Spawn", "Shop", "Explo", "Effect", "Fx", "FX",
+                                 "Trail", "Decal", "Smoke", "Fire", "Flame", "Burn", "Light",
+                                 "Sound", "Cloud", "Puddle", "Area"};
     for (const char* bad : kBad) if (strstr(n, bad)) return false;
     return true;
 }
