@@ -1,28 +1,28 @@
 LOCAL_PATH:= $(call my-dir)
 
-# ── libhack: socket server + JNI bridge for overlay ──────────────────────────
+# ── libesterr: socket server + JNI bridge for overlay ──────────────────────────
 include $(CLEAR_VARS)
-LOCAL_MODULE    := hack
+LOCAL_MODULE    := esterr
 LOCAL_CFLAGS    := -Wno-error=format-security -fvisibility=hidden -w -O2
 LOCAL_CPPFLAGS  := -std=c++17 -fno-rtti -fno-exceptions -fpermissive $(LOCAL_CFLAGS)
 LOCAL_LDFLAGS   := -Wl,--gc-sections,--strip-all
 LOCAL_ARM_MODE  := arm
 LOCAL_C_INCLUDES:= $(LOCAL_PATH)/ $(LOCAL_PATH)/includes
-LOCAL_SRC_FILES := libhack.cpp
+LOCAL_SRC_FILES := libesterr.cpp
 LOCAL_LDLIBS    := -llog
 LOCAL_C_INCLUDES+= $(LOCAL_PATH)
 include $(BUILD_SHARED_LIBRARY)
 
-# ── libgamereader: in-game reader, injected into game process via AppLifecycleCallback
+# ── liblust: in-game reader, injected into game process via AppLifecycleCallback
 ifeq ($(TARGET_ARCH),arm64)
 include $(CLEAR_VARS)
-LOCAL_MODULE    := gamereader
+LOCAL_MODULE    := lust
 LOCAL_CFLAGS    := -Wno-error=format-security -fvisibility=hidden -w -O2
 LOCAL_CPPFLAGS  := -std=c++17 -fno-rtti -fno-exceptions -fpermissive $(LOCAL_CFLAGS)
 LOCAL_LDFLAGS   := -Wl,--gc-sections,--strip-all
 LOCAL_ARM_MODE  := arm
 LOCAL_C_INCLUDES:= $(LOCAL_PATH)/ $(LOCAL_PATH)/includes $(LOCAL_PATH)/INCLUDE
-LOCAL_SRC_FILES := gamereader_so.cpp
+LOCAL_SRC_FILES := liblust.cpp
 LOCAL_LDLIBS    := -llog
 include $(BUILD_SHARED_LIBRARY)
 endif
@@ -44,9 +44,9 @@ LOCAL_C_INCLUDES += $(LOCAL_PATH)/includes
 LOCAL_C_INCLUDES += $(LOCAL_PATH)/includes/curl/curl-android-$(TARGET_ARCH_ABI)/include
 LOCAL_C_INCLUDES += $(LOCAL_PATH)/includes/curl/openssl-android-$(TARGET_ARCH_ABI)/include
 
-# Exclude libhack and gamereader sources from ZeroKill wildcard
+# Exclude libesterr and liblust sources from ZeroKill wildcard
 ALL_CPP := $(wildcard $(LOCAL_PATH)/*.cpp)
-CLIENT_SRC_FILES := $(filter-out $(LOCAL_PATH)/libhack.cpp $(LOCAL_PATH)/gamereader_so.cpp, $(ALL_CPP))
+CLIENT_SRC_FILES := $(filter-out $(LOCAL_PATH)/libesterr.cpp $(LOCAL_PATH)/liblust.cpp, $(ALL_CPP))
 
 LOCAL_SRC_FILES := $(CLIENT_SRC_FILES:$(LOCAL_PATH)/%=%)
 

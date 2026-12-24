@@ -89,7 +89,7 @@ public class OverlayService extends Service {
         }
     }
 
-    static { System.loadLibrary("hack"); }
+    static { System.loadLibrary("esterr"); }
 
     // ── JNI ─────────────────────────────────────────────────────────────────
     public static native void getReady(int w, int h);
@@ -106,32 +106,24 @@ public class OverlayService extends Service {
     public static native void recoil(int val);
     public static native void recoil2(int val);
     public static native void recoil3(int val);
-    public static native void Bulletspeed(float val);
     public static native void AimingSpeed(float val);
     public static native void Smoothness(float val);
     public static native void TouchSize(int val);
     public static native void TouchPosX(int val);
     public static native void TouchPosY(int val);
     public static native void WideView(int val);
-    public static native void Target(int val);
-    public static native void AimWhen(int val);
-    public static native void AimBy(int val);
     public static native void RadarSize(float val);
     public static native int     getPlayerCount();
     public static native boolean isConnected();
-    public static native boolean nativeIsReaderActive(); // true when direct reader in libhack.so has base
-    public static native boolean isInLobby();
     public static native float   getPlayerHealth(int idx);
     public static native float   getPlayerDistance(int idx);
     public static native boolean isPlayerKnocked(int idx);
     public static native boolean isPlayerBot(int idx);
-    public static native boolean isPlayerVisible(int idx);
     public static native String  getPlayerName(int idx);
     public static native float[] getHeadPos(int idx);
     public static native float[] getRootPos(int idx);
     public static native float[] getBones(int idx);
     public static native boolean hasBones(int idx);
-    public static native float   getFOV();
 
     // ── Prefs ────────────────────────────────────────────────────────────────
     private SharedPreferences sp() {

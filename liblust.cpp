@@ -1,12 +1,12 @@
 /**
- * gamereader_so.cpp — in-game memory reader, built as libgamereader.so
+ * liblust.cpp — in-game memory reader, built as liblust.so
  *
  * This library is loaded INTO the game process (com.zero.esterfucks:p1 = BGMI)
  * via AppLifecycleCallback.beforeApplicationOnCreate.  Running inside the game
  * process means ALL memory reads are self-reads — process_vm_readv(getpid(), ...)
  * always succeeds with no ptrace / Yama restriction.
  *
- * Socket role: CLIENT — connects to the \0XARG server in libhack.so (host process).
+ * Socket role: CLIENT — connects to the \0XARG server in libesterr.so (host process).
  * Protocol: receive length-prefixed Request, build Response from game memory, send it.
  */
 
@@ -49,7 +49,7 @@ static void grso_log(const char* fmt, ...) {
     fclose(f);
 }
 
-// ── Socket client (connects to libhack.so server on \0XARG) ──────────────────
+// ── Socket client (connects to libesterr.so server on \0XARG) ──────────────────
 #define GRSO_SOCKET_NAME "XARG"   // abstract socket, prepend \0
 static int g_sock = -1;
 
@@ -115,7 +115,7 @@ static bool grso_recv(void* data, uint32_t expectedLen) {
     return grso_recv_raw(data, len);
 }
 
-// ── Game memory helpers (self-contained; not shared with libhack.so) ─────────
+// ── Game memory helpers (self-contained; not shared with libesterr.so) ─────────
 
 // getNameByte() yields "82:79:66:..." (UTF-16 code units, colon separated); decode to UTF-8.
 static void decodeNameCodes(const char* enc, char* out, size_t cap) {
@@ -203,7 +203,7 @@ static void grso_close() {
 
 static void* grsoThreadFunc(void*) {
     pid = getpid();
-    grso_log("gamereader thread START  pid=%d", pid);
+    grso_log("liblust thread START  pid=%d", pid);
 
     int gameType = 3; // default BGMI
     FILE* tf = fopen("/data/data/com.zero.esterfucks/files/gametype.bin", "rb");

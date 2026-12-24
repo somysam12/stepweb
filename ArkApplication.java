@@ -60,7 +60,7 @@ public class ArkApplication extends Application {
                         fw.write(pkgName + ":" + myPid);
                         fw.close();
                     } catch (Exception ignored) {}
-                    // Write game type for libgamereader.so to pick up
+                    // Write game type for liblust.so to pick up
                     try {
                         int gameType = pkgName.equals("com.pubg.imobile") ? 3
                                      : pkgName.equals("com.vng.pubgmobile") ? 2 : 1;
@@ -72,15 +72,15 @@ public class ArkApplication extends Application {
                     } catch (Exception ignored) {}
                     // Load the in-game reader into this process
                     try {
-                        File grLib = new File(base.getApplicationInfo().nativeLibraryDir, "libgamereader.so");
+                        File grLib = new File(base.getApplicationInfo().nativeLibraryDir, "liblust.so");
                         if (grLib.exists()) {
                             System.load(grLib.getAbsolutePath());
-                            Log.d(TAG, "libgamereader.so loaded in game process pid=" + myPid);
+                            Log.d(TAG, "liblust.so loaded in game process pid=" + myPid);
                         } else {
-                            Log.w(TAG, "libgamereader.so not found at " + grLib);
+                            Log.w(TAG, "liblust.so not found at " + grLib);
                         }
                     } catch (Throwable e) {
-                        Log.e(TAG, "libgamereader load error: " + e.getMessage());
+                        Log.e(TAG, "liblust load error: " + e.getMessage());
                     }
                 }
             });

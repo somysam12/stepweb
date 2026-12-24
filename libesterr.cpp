@@ -288,11 +288,6 @@ Java_com_zero_esterfucks_OverlayService_recoil3(JNIEnv*, jclass, jint val) {
 }
 
 JNIEXPORT void JNICALL
-Java_com_zero_esterfucks_OverlayService_Bulletspeed(JNIEnv*, jclass, jfloat val) {
-    g_bulletSpeed = val;
-}
-
-JNIEXPORT void JNICALL
 Java_com_zero_esterfucks_OverlayService_AimingSpeed(JNIEnv*, jclass, jfloat val) {
     g_aimSpeed = val;
 }
@@ -323,21 +318,6 @@ Java_com_zero_esterfucks_OverlayService_WideView(JNIEnv*, jclass, jint val) {
 }
 
 JNIEXPORT void JNICALL
-Java_com_zero_esterfucks_OverlayService_Target(JNIEnv*, jclass, jint val) {
-    g_aimTarget = val;
-}
-
-JNIEXPORT void JNICALL
-Java_com_zero_esterfucks_OverlayService_AimWhen(JNIEnv*, jclass, jint val) {
-    g_aimWhen = val;
-}
-
-JNIEXPORT void JNICALL
-Java_com_zero_esterfucks_OverlayService_AimBy(JNIEnv*, jclass, jint val) {
-    g_aimBy = val;
-}
-
-JNIEXPORT void JNICALL
 Java_com_zero_esterfucks_OverlayService_RadarSize(JNIEnv*, jclass, jfloat val) {
     g_radarSize = val;
 }
@@ -352,16 +332,6 @@ Java_com_zero_esterfucks_OverlayService_getPlayerCount(JNIEnv*, jclass) {
 JNIEXPORT jboolean JNICALL
 Java_com_zero_esterfucks_OverlayService_isConnected(JNIEnv*, jclass) {
     return (jboolean)(client_conn_fd >= 0);
-}
-
-JNIEXPORT jboolean JNICALL
-Java_com_zero_esterfucks_OverlayService_nativeIsReaderActive(JNIEnv*, jclass) {
-    return (jboolean)false;
-}
-
-JNIEXPORT jboolean JNICALL
-Java_com_zero_esterfucks_OverlayService_isInLobby(JNIEnv*, jclass) {
-    return (jboolean)g_resp.InLobby;
 }
 
 JNIEXPORT jfloat JNICALL
@@ -386,12 +356,6 @@ JNIEXPORT jboolean JNICALL
 Java_com_zero_esterfucks_OverlayService_isPlayerBot(JNIEnv*, jclass, jint idx) {
     if (idx < 0 || idx >= MAX_PLAYERS) return false;
     return (jboolean)g_resp.Players[idx].isBot;
-}
-
-JNIEXPORT jboolean JNICALL
-Java_com_zero_esterfucks_OverlayService_isPlayerVisible(JNIEnv*, jclass, jint idx) {
-    if (idx < 0 || idx >= MAX_PLAYERS) return false;
-    return (jboolean)g_resp.Players[idx].isVisible;
 }
 
 JNIEXPORT jstring JNICALL
@@ -444,11 +408,6 @@ JNIEXPORT jboolean JNICALL
 Java_com_zero_esterfucks_OverlayService_hasBones(JNIEnv*, jclass, jint idx) {
     if (idx < 0 || idx >= MAX_PLAYERS) return false;
     return (jboolean)g_resp.Players[idx].Bone.isBone;
-}
-
-JNIEXPORT jfloat JNICALL
-Java_com_zero_esterfucks_OverlayService_getFOV(JNIEnv*, jclass) {
-    return g_resp.fov;
 }
 
 } // extern "C"
