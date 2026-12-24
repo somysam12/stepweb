@@ -38,6 +38,7 @@ import android.view.WindowManager;
 import android.widget.CheckBox;
 import android.widget.CompoundButton;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
@@ -560,19 +561,14 @@ public class OverlayService extends Service {
     }
 
     private View buildIcon() {
-        // Transparent floating logo: no background, just the name
-        TextView tv = new TextView(this);
-        tv.setText("ZK");
-        tv.setTextColor(Color.WHITE);
-        tv.setTextSize(22);
-        tv.setTypeface(null, Typeface.BOLD);
-        tv.setGravity(Gravity.CENTER);
-        tv.setShadowLayer(12, 0, 0, 0xFFFF4500);   // orange glow keeps it readable on any background
-        tv.setMinWidth(dp(48));
-        tv.setMinHeight(dp(48));
-        tv.setPadding(dp(6), dp(6), dp(6), dp(6));
-        tv.setBackground(null);
-        return tv;
+        // Floating logo: circle-cropped image, transparent outside the circle
+        ImageView iv = new ImageView(this);
+        iv.setImageResource(R.drawable.zk_menu_icon);
+        iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        iv.setAdjustViewBounds(false);
+        int sz = dp(56);
+        iv.setLayoutParams(new FrameLayout.LayoutParams(sz, sz));
+        return iv;
     }
 
     private View buildMenuPanel() {
