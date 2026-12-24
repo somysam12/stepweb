@@ -171,6 +171,97 @@ static bool containsCI(const char* hay, const char* needle) {
     return false;
 }
 
+// Shape value -> label, as in Zyrox GetVehicleName() (ESTExtraVehicleShapeType). 0 = Unknown, skipped.
+static const char* kShapeLabel[64] = {
+    /*  0 */ nullptr,
+    /*  1 */ "Motorbike",
+    /*  2 */ "Motorbike",
+    /*  3 */ "Dacia",
+    /*  4 */ "Mini Bus",
+    /*  5 */ "Pick Up",
+    /*  6 */ "Pick Up",
+    /*  7 */ "Buggy",
+    /*  8 */ "UAZ",
+    /*  9 */ "UAZ",
+    /* 10 */ "UAZ",
+    /* 11 */ "PG117",
+    /* 12 */ "Aquarail",
+    /* 13 */ "UAZ",
+    /* 14 */ "Mirado",
+    /* 15 */ "Mirado",
+    /* 16 */ "Rony",
+    /* 17 */ "Scooter",
+    /* 18 */ "Snow Mobile",
+    /* 19 */ "Tuk Tuk",
+    /* 20 */ "Snow Bike",
+    /* 21 */ "Surf Board",
+    /* 22 */ "Snow Board",
+    /* 23 */ "UH60",
+    /* 24 */ "Amphibious",
+    /* 25 */ "Lada Niva",
+    /* 26 */ "UAV",
+    /* 27 */ "Loot Truck",
+    /* 28 */ "ATG Motor Cycle",
+    /* 29 */ "Model Y",
+    /* 30 */ "ATV",
+    /* 31 */ "SciFi",
+    /* 32 */ "Lion Dance",
+    /* 33 */ nullptr,
+    /* 34 */ "Mega Drop",
+    /* 35 */ "Lamborghini",
+    /* 36 */ "Lamborghini",
+    /* 37 */ "Gold Mirado",
+    /* 38 */ "Big Foot",
+    /* 39 */ "Dacia",
+    /* 40 */ "Pick Up",
+    /* 41 */ "Buggy",
+    /* 42 */ "UAZ",
+    /* 43 */ "Heavy UH60",
+    /* 44 */ "Track Vehicle",
+    /* 45 */ "Motor glider",
+    /* 46 */ "Coupe RB",
+    /* 47 */ "Catapult Machine",
+    /* 48 */ "Medium Tank",
+    /* 49 */ "Wing Man",
+    /* 50 */ "Bike",
+    /* 51 */ "UTV",
+    /* 52 */ "Bike with Rack",
+    /* 53 */ "Light Tank",
+    /* 54 */ "Heavy Tank",
+    /* 55 */ "Raptor Dinosaur",
+    /* 56 */ "Pterosaur",
+    /* 57 */ "Tyrannosaurus Rex",
+    /* 58 */ "Rubber Duck",
+    /* 59 */ "Capsule Vehicle",
+    /* 60 */ nullptr,
+    /* 61 */ nullptr,
+    /* 62 */ nullptr,
+    /* 63 */ nullptr,
+};
+
+// ASTExtraVehicleBase::VehicleShapeType (SDK offset), read only for actors whose class derives from STExtraVehicleBase
+static const uintptr_t kVehShapeOff = 0x70D;
+
+// Class check with a small cache keyed by class pointer. Walks UClass->SuperStruct (UStruct +0x30).
+static bool isShapeVehicleClass(uintptr_t gname, uintptr_t actor) {
+    static uintptr_t cacheCls[256];
+    static bool      cacheVal[256];
+    static int       cacheN = 0;
+    uintptr_t cls = getA(actor + 0x10);   // UObject::ClassPrivate
+    if (!isValid64(cls)) return false;
+    for (int k = 0; k < cacheN; k++) if (cacheCls[k] == cls) return cacheVal[k];
+    bool isVeh = false;
+    uintptr_t st = cls;
+    for (int depth = 0; depth < 24 && isValid64(st); depth++) {
+        char nm[128] = {};
+        getGNameRes(gname, st, nm);       // UStruct NamePrivate at +0x18
+        if (strcmp(nm, "STExtraVehicleBase") == 0) { isVeh = true; break; }
+        st = getA(st + 0x30);             // UStruct::SuperStruct
+    }
+    if (cacheN < 256) { cacheCls[cacheN] = cls; cacheVal[cacheN] = isVeh; cacheN++; }
+    return isVeh;
+}
+
 static const char* vehicleLabel(const char* n) {
     if (containsCI(n, "Controller") || containsCI(n, "AIC")) return nullptr;
     // Keys are matched case-insensitively. Order matters: specific keys first.
@@ -206,7 +297,7 @@ static bool isInterestingName(const char* n) {
     return false;
 }
 
-static const float kLabelLiftCm = 200.f;  // vehicle label sits above the body
+static const float kLabelLiftCm = 0.f;   // label sits on the vehicle position (as Zyrox K2_GetActorLocation)
 static const float kMaxVehicleM  = 400.f;   // ignore vehicles farther than this
 static const float kMaxGrenadeM  = 60.f;    // ignore grenade-like actors farther than this (pickups)
 
@@ -528,8 +619,15 @@ static void* grsoThreadFunc(void*) {
             if (strlen(name) < 5) continue;
 
             if (request.otherFeature.ShowVehicle || request.otherFeature.ShowGrenade) {
-                const char* vlabel = (request.otherFeature.ShowVehicle && resp.VehicleCount < maxvehicleCount)
-                                         ? vehicleLabel(name) : nullptr;
+                const char* vlabel = nullptr;
+                if (request.otherFeature.ShowVehicle && resp.VehicleCount < maxvehicleCount) {
+                    // Exact name from the shape enum when the actor is a vehicle class, name rules otherwise
+                    if (isShapeVehicleClass(gname, pBase)) {
+                        uint8_t sh = Read<uint8_t>(pBase + kVehShapeOff);
+                        if (sh < 64) vlabel = kShapeLabel[sh];
+                    }
+                    if (!vlabel) vlabel = vehicleLabel(name);
+                }
                 bool nade = request.otherFeature.ShowGrenade && resp.GrenadeCount < maxgrenadeCount &&
                             isGrenadeName(name);
                 bool interesting = dbgBudget > 0 && isInterestingName(name);
