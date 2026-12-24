@@ -117,6 +117,23 @@ static bool grso_recv(void* data, uint32_t expectedLen) {
 
 // ── Game memory helpers (self-contained; not shared with libhack.so) ─────────
 
+// getNameByte() yields "82:79:66:..." (UTF-16 code units, colon separated); decode to UTF-8.
+static void decodeNameCodes(const char* enc, char* out, size_t cap) {
+    size_t o = 0;
+    const char* p = enc;
+    while (*p && o + 4 < cap) {
+        int v = atoi(p);
+        if (v > 0) {
+            if (v < 0x80) out[o++] = (char)v;
+            else if (v < 0x800) { out[o++] = (char)(0xC0 | (v >> 6)); out[o++] = (char)(0x80 | (v & 0x3F)); }
+            else { out[o++] = (char)(0xE0 | (v >> 12)); out[o++] = (char)(0x80 | ((v >> 6) & 0x3F)); out[o++] = (char)(0x80 | (v & 0x3F)); }
+        }
+        while (*p && *p != ':') p++;
+        if (*p == ':') p++;
+    }
+    out[o] = '\0';
+}
+
 static struct Vec2 GetBonePosGRSO(uintptr_t pBase, int boneIdx, CameraView& cv) {
     uintptr_t boneAddr = getA(pBase + OffsetsAll64::Mesh);
     struct D3DMatrix baseMatrix = getOMatrix(boneAddr + OffsetsAll64::FixAttachInfoList + 0x10);
@@ -160,6 +177,7 @@ static PlayerBone GetPlayerBoneGRSO(uintptr_t pBase, CameraView& cv, bool isTrai
     b.rKn    = GetBonePosGRSO(pBase, bones[13], cv);
     b.lAn    = GetBonePosGRSO(pBase, bones[14], cv);
     b.rAn    = GetBonePosGRSO(pBase, bones[15], cv);
+    b.root   = Vec2{(b.lAn.X + b.rAn.X) * 0.5f, (b.lAn.Y + b.rAn.Y) * 0.5f};
     return b;
 }
 
@@ -305,7 +323,8 @@ static void* grsoThreadFunc(void*) {
         int myteamID = 101;
         Vec3 MyPos = cameraView.Location;
 
-        for (int i = 0; i < ActorArray.count && resp.PlayerCount < maxplayerCount; i++) {
+        int actorCount = (ActorArray.count > 0 && ActorArray.count < 200000) ? ActorArray.count : 0;
+        for (int i = 0; i < actorCount && resp.PlayerCount < maxplayerCount; i++) {
             uintptr_t pBase = ActorArray[i];
             if (!isValid64(pBase)) continue;
             if (getI(pBase + SIZE) != 8) continue;
@@ -323,6 +342,7 @@ static void* grsoThreadFunc(void*) {
 
                 vm_readv(pBase + OffsetsAll64::Health, healthbuff, sizeof(healthbuff));
                 PlayerData* data = &resp.Players[resp.PlayerCount];
+                memset(data, 0, sizeof(*data));
                 data->Health = (healthbuff[1] > 0.f) ? (healthbuff[0] / healthbuff[1] * 100.f) : 0.f;
                 data->TeamID = getI(pBase + OffsetsAll64::TeamID);
                 int me = getI(pBase + OffsetsAll64::Role);
@@ -368,16 +388,31 @@ static void* grsoThreadFunc(void*) {
                 float EntityRender  = getF(Mesh + OffsetsAll64::LastRenderTime);
 
                 Vec3 ObjPos = GetBoneFromIdxGRSO(pBase, 6);
-                data->HeadLocation = World2Screen(cameraView, ObjPos);
+                Vec2 headSc = World2ScreenMain(cameraView, ObjPos);
+                if (headSc.X < -50 || headSc.X > width + 100) continue;
+
+                float LocalRender = LocalMesh ? getF(LocalMesh + OffsetsAll64::LastRenderTime) : -1.0f;
+                data->isVisible   = (EntityRender == LocalRender);
+                vm_readv(pBase + OffsetsAll64::NearDeathBreath, &data->Healthy, sizeof(data->Healthy));
+                vm_readv(pBase + OffsetsAll64::bIsAI, &data->isBot, sizeof(data->isBot));
+                if (request.options.ignoreAi && data->isBot) continue;
+
+                if (!data->isBot) {
+                    decodeNameCodes(getNameByte(getA(pBase + OffsetsAll64::PlayerName)),
+                                    data->PlayerNameByte, sizeof(data->PlayerNameByte));
+                    if (strlen(data->PlayerNameByte) < 4) continue;
+                } else {
+                    strcpy(data->PlayerNameByte, "BOT");
+                }
+
+                data->HeadLocation  = World2Screen(cameraView, ObjPos);
                 data->RadarLocation = World2RadarRound(CameraCache, ObjPos,
                     {(float)(width / 4), (float)(height / 4)}, request.radarSize);
-                data->Distance = getDistance(MyPos, ObjPos);
-
-                data->isVisible  = EntityRender > 0.0f;
-                data->isKnocked  = (data->Health <= 0.f && data->Healthy > 0.f);
-                data->Bone       = GetPlayerBoneGRSO(pBase, cameraView, isTrain, isMetro);
-                data->Weapon     = GetPlayerWeaponGRSO(pBase);
-                strncpy(data->PlayerNameByte, name, sizeof(data->PlayerNameByte) - 1);
+                data->Distance      = getDistance(MyPos, ObjPos);
+                data->StatusPlayer  = getI(pBase + OffsetsAll64::CurrentStates);
+                data->isKnocked     = (data->Health <= 0.f && data->Healthy > 0.f);
+                data->Bone          = GetPlayerBoneGRSO(pBase, cameraView, isTrain, isMetro);
+                data->Weapon        = GetPlayerWeaponGRSO(pBase);
                 resp.PlayerCount++;
             }
         }
