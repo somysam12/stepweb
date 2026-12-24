@@ -690,6 +690,7 @@ public class OverlayService extends Service {
     private LinearLayout buildMemoryTab() {
         LinearLayout ll = tabLayout();
         addSwi(ll, "Small Crosshair", "smallcross", 2, true);
+        addSwi(ll, "Wide View",       "wideview_sw", 4, true);
         addSeekI(ll, "Wide View",     "getwideview", 0, 90, 0, v -> WideView(v));
         return ll;
     }
