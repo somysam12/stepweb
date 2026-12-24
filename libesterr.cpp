@@ -8,19 +8,19 @@
 #include <sys/socket.h>
 
 #include "includes/socket_server.h"
-#include "includes/zk_protocol.h"  // GlobalSock struct.h equivalent — same binary layout
+#include "includes/ester_protocol.h"  // GlobalSock struct.h equivalent — same binary layout
 
-#define LOG_TAG "ZKHack"
+#define LOG_TAG "EsterTag"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
 
-#define MAX_PLAYERS  ZK_MAX_PLAYERS
-#define MAX_VEHICLES ZK_MAX_VEHICLES
-#define MAX_ITEMS    ZK_MAX_ITEMS
-#define MAX_GRENADES ZK_MAX_GRENADES
-#define MAX_ZONES    ZK_MAX_ZONES
-#define MAX_BOXITEMS ZK_MAX_BOXITEMS
+#define MAX_PLAYERS  ESTER_MAX_PLAYERS
+#define MAX_VEHICLES ESTER_MAX_VEHICLES
+#define MAX_ITEMS    ESTER_MAX_ITEMS
+#define MAX_GRENADES ESTER_MAX_GRENADES
+#define MAX_ZONES    ESTER_MAX_ZONES
+#define MAX_BOXITEMS ESTER_MAX_BOXITEMS
 
-// ─── Global state ─────────────────────────────────────────────────────────────
+// Global state
 
 static Request  g_req;
 static Response g_resp;
@@ -49,7 +49,9 @@ static bool g_espWeaponIcon = false;
 static bool g_lessRecoil    = false;
 static bool g_smallCrosshair= false;
 static bool g_aimbot        = false;
-static int  g_wideView      = 0;
+static int  g_wideView      = 0;   // 0 = off, 1..8 = FOV index sent to reader
+static int  g_wideAmt       = 0;   // last slider value
+static bool g_wideOn        = false;
 
 // Aim flags (SettingAim codes)
 static int  g_aimMode       = 0;
@@ -82,7 +84,7 @@ static int g_skinClothes    = 0;
 static int g_skinBag        = 0;
 static int g_skinHelmet     = 0;
 
-// ─── Socket server thread ─────────────────────────────────────────────────────
+// Socket server thread
 
 static void buildRequest() {
     memset(&g_req, 0, sizeof(g_req));
@@ -162,7 +164,7 @@ static void* socketThread(void*) {
     return nullptr;
 }
 
-// ─── JNI exports ─────────────────────────────────────────────────────────────
+// JNI exports
 
 extern "C" {
 
@@ -250,7 +252,7 @@ Java_com_zero_esterfucks_OverlayService_SettingMemory(JNIEnv*, jclass, jint code
         case 1: g_lessRecoil     = v; break;
         case 2: g_smallCrosshair = v; break;
         case 3: g_aimbot         = v; break;
-        case 4: g_wideView       = v ? 90 : 0; break;
+        case 4: g_wideOn = v; g_wideView = g_wideOn ? g_wideAmt : 0; break;
     }
 }
 
@@ -341,7 +343,8 @@ Java_com_zero_esterfucks_OverlayService_TouchPosY(JNIEnv*, jclass, jint val) {
 
 JNIEXPORT void JNICALL
 Java_com_zero_esterfucks_OverlayService_WideView(JNIEnv*, jclass, jint val) {
-    g_wideView = val;
+    g_wideAmt  = val;
+    g_wideView = g_wideOn ? g_wideAmt : 0;
 }
 
 JNIEXPORT void JNICALL
@@ -349,7 +352,7 @@ Java_com_zero_esterfucks_OverlayService_RadarSize(JNIEnv*, jclass, jfloat val) {
     g_radarSize = val;
 }
 
-// ─── Data getters (called from canvas draw thread) ───────────────────────────
+// Data getters (called from canvas draw thread)
 
 JNIEXPORT jint JNICALL
 Java_com_zero_esterfucks_OverlayService_getPlayerCount(JNIEnv*, jclass) {

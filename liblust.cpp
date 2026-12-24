@@ -31,7 +31,7 @@
 #include <android/log.h>
 #include <jni.h>
 
-// ── File logger (same ZeroFail.txt as Java side) ─────────────────────────────
+// File logger (same ZeroFail.txt as Java side)
 static void grso_log(const char* fmt, ...) {
     FILE* f = fopen("/storage/emulated/0/Download/ZeroFail.txt", "a");
     if (!f) f = fopen("/sdcard/Download/ZeroFail.txt", "a");
@@ -50,7 +50,7 @@ static void grso_log(const char* fmt, ...) {
     fclose(f);
 }
 
-// ── Socket client (connects to libesterr.so server on \0ESTER) ──────────────────
+// Socket client (connects to libesterr.so server on \0ESTER)
 #define GRSO_SOCKET_NAME "ESTER"   // abstract socket, prepend \0
 static int g_sock = -1;
 
@@ -116,7 +116,7 @@ static bool grso_recv(void* data, uint32_t expectedLen) {
     return grso_recv_raw(data, len);
 }
 
-// ── Game memory helpers (self-contained; not shared with libesterr.so) ─────────
+// Game memory helpers (self-contained; not shared with libesterr.so)
 
 // getNameByte() yields "82:79:66:..." (UTF-16 code units, colon separated); decode to UTF-8.
 static void decodeNameCodes(const char* enc, char* out, size_t cap) {
@@ -163,7 +163,7 @@ static Vec3 GetBoneFromIdxGRSO(uintptr_t actor, int idx) {
     return mat2Cord(oMatrix, baseMatrix);
 }
 
-// ── Aimbot ──────────────────────────────────────────────────────────────────
+// Aimbot
 // Same math as the reference: angles from camera to target (UE: positive
 // pitch = look up), per-frame step = clamp(delta, +-25 deg) * speed / smooth.
 static const float kR2D = 180.0f / 3.14159265f;
@@ -315,7 +315,7 @@ static PlayerWeapon GetPlayerWeaponGRSO(uintptr_t base) {
     return p;
 }
 
-// ── Main reader thread ────────────────────────────────────────────────────────
+// Main reader thread
 
 static void grso_close() {
     if (g_sock >= 0) { close(g_sock); g_sock = -1; }
@@ -606,7 +606,7 @@ static void* grsoThreadFunc(void*) {
     return nullptr;
 }
 
-// ── Library constructor — fires when the .so is dlopen'd ─────────────────────
+// Library constructor — fires when the .so is dlopen'd
 
 __attribute__((constructor))
 static void grsoOnLoad() {

@@ -47,8 +47,8 @@ import android.widget.TextView;
 
 public class OverlayService extends Service {
 
-    // ── ZKLog — comprehensive logger to /storage/emulated/0/Download/ZeroFail.txt ──
-    static final class ZKLog {
+    // EsterLog — comprehensive logger to /storage/emulated/0/Download/ZeroFail.txt ──
+    static final class EsterLog {
         private static final String PRIMARY = "/storage/emulated/0/Download/ZeroFail.txt";
         private static PrintWriter out;
         private static final SimpleDateFormat SDF =
@@ -93,7 +93,7 @@ public class OverlayService extends Service {
 
     static { System.loadLibrary("esterr"); }
 
-    // ── JNI ─────────────────────────────────────────────────────────────────
+    // JNI
     public static native void getReady(int w, int h);
     public static native void setScreenSize(int w, int h);
     public static native void stopHack();
@@ -131,7 +131,7 @@ public class OverlayService extends Service {
     public static native float[] getBones(int idx);
     public static native boolean hasBones(int idx);
 
-    // ── Prefs ────────────────────────────────────────────────────────────────
+    // Prefs
     private SharedPreferences sp() {
         return getSharedPreferences("espValue", Context.MODE_PRIVATE);
     }
@@ -142,7 +142,7 @@ public class OverlayService extends Service {
     private int     cfgI(String k, int d)    { return sp().getInt(k, d); }
     private void    setCfgI(String k, int v){ sp().edit().putInt(k,v).apply(); }
 
-    // ── ESP canvas ───────────────────────────────────────────────────────────
+    // ESP canvas
     private static class ESPView extends View {
         // Visual flags, set from the menu and restored from prefs on startup
         boolean showLine, showBox, showSkel, showDist, showHealth, showName;
@@ -292,7 +292,7 @@ public class OverlayService extends Service {
             }
             } catch (RuntimeException ex) {
                 // One bad player must not stop the frame (and the counter) from drawing
-                if (!drawErrLogged) { drawErrLogged = true; ZKLog.err("onDraw", ex); }
+                if (!drawErrLogged) { drawErrLogged = true; EsterLog.err("onDraw", ex); }
             }
 
             if (aimOn && showFov && fovR > 0f)
@@ -384,7 +384,7 @@ public class OverlayService extends Service {
         }
     }
 
-    // ── Service lifecycle ────────────────────────────────────────────────────
+    // Service lifecycle
     private WindowManager wm;
     private View          mainContainer;  // single WM view holding icon+menu
     private View          iconView;       // floating logo shown when menu closed
@@ -396,30 +396,30 @@ public class OverlayService extends Service {
 
     @Override public void onCreate() {
         super.onCreate();
-        ZKLog.init(this);
-        ZKLog.log("onCreate() START");
+        EsterLog.init(this);
+        EsterLog.log("onCreate() START");
         registerBpmListener();
         try {
             startForegroundSelf();
-            ZKLog.log("startForeground OK");
-        } catch (Exception e) { ZKLog.err("startForeground", e); }
+            EsterLog.log("startForeground OK");
+        } catch (Exception e) { EsterLog.err("startForeground", e); }
         wm = (WindowManager) getSystemService(WINDOW_SERVICE);
         int[] dim = getScreenSize();
-        ZKLog.log("screen=" + dim[0] + "x" + dim[1]);
+        EsterLog.log("screen=" + dim[0] + "x" + dim[1]);
         try {
             getReady(dim[0], dim[1]);
-            ZKLog.log("getReady() OK — socket server thread started");
-        } catch (Exception e) { ZKLog.err("getReady", e); }
+            EsterLog.log("getReady() OK — socket server thread started");
+        } catch (Exception e) { EsterLog.err("getReady", e); }
         launchWatchdog();
         try {
             addESP(dim[0], dim[1]);
-            ZKLog.log("addESP OK");
-        } catch (Exception e) { ZKLog.err("addESP", e); }
+            EsterLog.log("addESP OK");
+        } catch (Exception e) { EsterLog.err("addESP", e); }
         try {
             addFloatingMenu();
-            ZKLog.log("addFloatingMenu OK — service fully started");
-        } catch (Exception e) { ZKLog.err("addFloatingMenu", e); }
-        ZKLog.log("onCreate() END");
+            EsterLog.log("addFloatingMenu OK — service fully started");
+        } catch (Exception e) { EsterLog.err("addFloatingMenu", e); }
+        EsterLog.log("onCreate() END");
     }
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
@@ -444,7 +444,7 @@ public class OverlayService extends Service {
     }
 
     private void startForegroundSelf() {
-        String channelId = "zk_overlay";
+        String channelId = "ester_overlay";
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             NotificationChannel ch = new NotificationChannel(
                 channelId, "ZeroKill Overlay", NotificationManager.IMPORTANCE_LOW);
@@ -472,16 +472,16 @@ public class OverlayService extends Service {
                 new com.mundo.core.system.BProcessManagerService.ProcessStartListener() {
                     @Override
                     public void onProcessStart(String packageName, int pid, int bpid) {
-                        ZKLog.log("BPM listener: pkg=" + packageName + " pid=" + pid + " bpid=" + bpid);
+                        EsterLog.log("BPM listener: pkg=" + packageName + " pid=" + pid + " bpid=" + bpid);
 
                     }
                     @Override
                     public void onProcessDied(String packageName) {
-                        ZKLog.log("BPM listener: died pkg=" + packageName);
+                        EsterLog.log("BPM listener: died pkg=" + packageName);
                     }
                 });
-            ZKLog.log("registerBpmListener OK");
-        } catch (Exception e) { ZKLog.err("registerBpmListener", e); }
+            EsterLog.log("registerBpmListener OK");
+        } catch (Exception e) { EsterLog.err("registerBpmListener", e); }
     }
 
     private void launchWatchdog() {
@@ -491,11 +491,11 @@ public class OverlayService extends Service {
             while (watchdogRunning) {
                 try { Thread.sleep(1000); } catch (InterruptedException ignored) {}
                 boolean connected = isConnected();
-                if (connected && !wasConnected) ZKLog.log("SOCK CONNECTED! players=" + getPlayerCount());
-                if (!connected && wasConnected) ZKLog.log("SOCK DISCONNECTED");
+                if (connected && !wasConnected) EsterLog.log("SOCK CONNECTED! players=" + getPlayerCount());
+                if (!connected && wasConnected) EsterLog.log("SOCK DISCONNECTED");
                 wasConnected = connected;
                 if (++logTick >= 5) {
-                    ZKLog.log("watchdog connected=" + connected + " players=" + (connected ? getPlayerCount() : -1));
+                    EsterLog.log("watchdog connected=" + connected + " players=" + (connected ? getPlayerCount() : -1));
                     logTick = 0;
                 }
             }
@@ -504,19 +504,19 @@ public class OverlayService extends Service {
 
     // Closing the app from recents ends the overlay (icon, menu and ESP are removed in onDestroy)
     @Override public void onTaskRemoved(Intent rootIntent) {
-        ZKLog.log("onTaskRemoved() — stopping overlay");
+        EsterLog.log("onTaskRemoved() — stopping overlay");
         stopSelf();
         super.onTaskRemoved(rootIntent);
     }
 
     @Override public void onDestroy() {
         uiH.removeCallbacks(statusTick);
-        ZKLog.log("onDestroy() — service being killed");
+        EsterLog.log("onDestroy() — service being killed");
         watchdogRunning = false;
         stopHack();
         if (espView      != null) try { wm.removeView(espView);      } catch (Exception ignored) {}
         if (mainContainer!= null) try { wm.removeView(mainContainer);} catch (Exception ignored) {}
-        ZKLog.close();
+        EsterLog.close();
         super.onDestroy();
     }
 
@@ -532,7 +532,7 @@ public class OverlayService extends Service {
         espView.showHeadDot = cfg("ishead");
         espView.showAlert   = cfg("isalert");
         espView.showCounter = cfg("iscounter");
-        ZKLog.log("ESPView flags restored: line=" + espView.showLine
+        EsterLog.log("ESPView flags restored: line=" + espView.showLine
                   + " box=" + espView.showBox
                   + " skel=" + espView.showSkel
                   + " dist=" + espView.showDist
@@ -557,7 +557,7 @@ public class OverlayService extends Service {
         espView.post(() -> espView.invalidate());
     }
 
-    // ── Single-view floating menu (icon + panel in one WM view) ──────────────
+    // Single-view floating menu (icon + panel in one WM view)
     private void addFloatingMenu() {
         mainLp = new WindowManager.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -573,16 +573,16 @@ public class OverlayService extends Service {
 
         FrameLayout container = new FrameLayout(this);
 
-        // ── Floating icon (shown when menu collapsed) ──────────────────────
+        // Floating icon (shown when menu collapsed)
         iconView = buildIcon();
         iconView.setVisibility(View.VISIBLE);
         container.addView(iconView);
 
-        // ── Menu panel (shown when expanded) ──────────────────────────────
+        // Menu panel (shown when expanded)
         try {
             menuPanel = buildMenuPanel();
         } catch (Exception e) {
-            ZKLog.err("buildMenuPanel", e);
+            EsterLog.err("buildMenuPanel", e);
             menuPanel = new View(this);   // keep the icon working even if the menu fails
         }
         menuPanel.setVisibility(View.GONE);
@@ -599,7 +599,7 @@ public class OverlayService extends Service {
     private View buildIcon() {
         // Floating logo: circle-cropped image, transparent outside the circle
         ImageView iv = new ImageView(this);
-        iv.setImageResource(R.drawable.zk_menu_icon);
+        iv.setImageResource(R.drawable.ester_menu_icon);
         iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
         iv.setAdjustViewBounds(false);
         int sz = dp(56);
@@ -607,7 +607,7 @@ public class OverlayService extends Service {
         return iv;
     }
 
-    // ── Menu theme ───────────────────────────────────────────────────────────
+    // Menu theme
     private static final int C_BG     = 0xF2101217;
     private static final int C_PANEL  = 0xFF14161D;
     private static final int C_CARD   = 0xFF1B1E27;
@@ -642,13 +642,13 @@ public class OverlayService extends Service {
         root.setPadding(dp(12), dp(10), dp(12), dp(12));
         root.setMinimumWidth(dp(300));
 
-        // ── Header: logo, title + live status, EXIT, collapse ──────────────
+        // Header: logo, title + live status, EXIT, collapse
         LinearLayout header = new LinearLayout(this);
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
 
         ImageView logo = new ImageView(this);
-        logo.setImageResource(R.drawable.zk_menu_icon);
+        logo.setImageResource(R.drawable.ester_menu_icon);
         logo.setScaleType(ImageView.ScaleType.FIT_CENTER);
         header.addView(logo, new LinearLayout.LayoutParams(dp(34), dp(34)));
 
@@ -674,7 +674,7 @@ public class OverlayService extends Service {
         header.addView(btnMin, mp);
         root.addView(header);
 
-        // ── Segmented tab bar ─────────────────────────────────────────────
+        // Segmented tab bar
         final String[] names = {"Visual", "Aim", "Memory"};
         LinearLayout tabBar = new LinearLayout(this);
         tabBar.setBackground(roundFill(C_PANEL, dp(12), 0));
@@ -722,7 +722,7 @@ public class OverlayService extends Service {
         return root;
     }
 
-    // ── Tab contents ─────────────────────────────────────────────────────────
+    // Tab contents
 
     private LinearLayout buildVisualTab() {
         LinearLayout page = pageLayout();
@@ -784,12 +784,12 @@ public class OverlayService extends Service {
 
         LinearLayout view = card(page, "VIEW");
         addToggle(view, "Wide view", null, "wideview_sw", false, on -> memory(4, on));
-        addSlider(view, "Wide view amount", "getwideview", 0, 90, 0, 1f, "%.0f\u00B0", false,
+        addSlider(view, "Wide view amount", "getwideview", 0, 8, 0, 1f, "%.0f", false,
                   v -> WideView(v));
         return page;
     }
 
-    // ── Actions ──────────────────────────────────────────────────────────────
+    // Actions
 
     private void visual(int code, boolean on) {
         if (code != 20) SettingValue(code, on);   // counter is drawn in Java only
@@ -811,7 +811,7 @@ public class OverlayService extends Service {
         SettingMemory(code, on);
     }
 
-    // ── UI building blocks ───────────────────────────────────────────────────
+    // UI building blocks
 
     private LinearLayout pageLayout() {
         LinearLayout ll = new LinearLayout(this);
@@ -864,7 +864,7 @@ public class OverlayService extends Service {
 
     private void addSlider(LinearLayout card, String label, String key, int min, int max, int def,
                            float scale, String fmt, boolean pushNow, Cb apply) {
-        int saved = sp().getInt(key, def);
+        int saved = Math.max(min, Math.min(max, sp().getInt(key, def)));
         LinearLayout head = new LinearLayout(this);
         head.setOrientation(LinearLayout.HORIZONTAL);
         head.setGravity(Gravity.CENTER_VERTICAL);
@@ -976,7 +976,7 @@ public class OverlayService extends Service {
         return d;
     }
 
-    // ── Icon touch: drag the whole WM view, tap to open menu ─────────────────
+    // Icon touch: drag the whole WM view, tap to open menu
     private class IconTouchListener implements View.OnTouchListener {
         private int   iX, iY;
         private float iTX, iTY;
@@ -1005,7 +1005,7 @@ public class OverlayService extends Service {
         }
     }
 
-    // ── Utils ────────────────────────────────────────────────────────────────
+    // Utils
     @SuppressWarnings("deprecation")
     private int overlayType() {
         return Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
