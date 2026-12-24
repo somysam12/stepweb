@@ -342,17 +342,18 @@ static void* grsoThreadFunc(void*) {
     using namespace OffsetsAllBt64;
 
     for (;;) {
-        for (int r = 0; !grso_connect(); r++) {
-            if (r % 30 == 0) grso_log("connect to \\0XARG failed (attempt %d), retrying", r + 1);
-            sleep(1);
-        }
-        grso_log("connected to \\0XARG server");
-
+        // Wait for the engine first: only the game process has libUE4.so. Other processes that
+        // load this library never connect, so they never take the server's single client slot.
         uintptr_t base = 0;
         for (int w = 0; (base = getBase()) == 0; w++) {
             if (w % 10 == 0) grso_log("waiting for libUE4.so in maps... %ds", w);
             sleep(1);
         }
+        for (int r = 0; !grso_connect(); r++) {
+            if (r % 30 == 0) grso_log("connect to \\0XARG failed (attempt %d), retrying", r + 1);
+            sleep(1);
+        }
+        grso_log("connected to \\0XARG server");
         grso_log("base=0x%lx  GNames=0x%lx  GWorld=0x%lx",
                  (unsigned long)base,
                  (unsigned long)OffsetsGame::GNames,

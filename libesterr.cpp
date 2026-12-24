@@ -155,6 +155,7 @@ static void* socketThread(void*) {
             buildRequest();
             if (!SockSend(&g_req, sizeof(g_req))) break;
             if (!SockRecv(&g_resp, sizeof(g_resp))) break;
+            usleep(16000);   // ~60 Hz: the reader answers full-frame data, no need to spin
         }
         SockClose();
     }
