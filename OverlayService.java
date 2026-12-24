@@ -153,7 +153,7 @@ public class OverlayService extends Service {
         private String  expiryCache = "";
         private long    expiryMs;
         private static final int GREN_STRIDE = 5 + 16 * 3;
-        private static final long GREN_STILL_MAX_MS = 4000L;  // a grenade that sits this long is a stale actor
+        private static final long GREN_STILL_MAX_MS = 2000L;  // a grenade that sits this long is a stale actor
         private float stillX = -1e9f, stillY = -1e9f;
         private long  stillSince;
         // Aim FOV circle (screen centre, radius = aim range in px)
@@ -253,8 +253,14 @@ public class OverlayService extends Service {
                 float bh = Math.abs(ry - hy);
                 float bw = bh / 2.5f;
                 float top = Math.min(hy, ry), bottom = Math.max(hy, ry);
-                boolean onBody = getPlayerDepth(i) > 1f && bh >= 2f
-                    && !(hx + bw / 2 < 0 || hx - bw / 2 > sw || bottom < 0 || top > sh);
+                // Prone bodies are horizontal (head and root at the same height): box the bones instead
+                float[] pb = playerBounds(i);
+                boolean lying = pb != null && bh < (pb[2] - pb[0]) * 0.6f;
+                float boxL = hx - bw / 2, boxT = top, boxR = hx + bw / 2, boxB = bottom;
+                if (lying) { boxL = pb[0]; boxT = pb[1]; boxR = pb[2]; boxB = pb[3]; }
+                boolean onBody = getPlayerDepth(i) > 1f
+                    && (lying ? (boxR - boxL >= 2f || boxB - boxT >= 2f) : bh >= 2f)
+                    && !(boxR < 0 || boxL > sw || boxB < 0 || boxT > sh);
 
                 // Edge arrow for each in-range player whose body is off-screen (enemy red, bot white)
                 if (showAlert && inRadius && !knock && !onBody && arrowCount < arrows.length) {
@@ -273,7 +279,7 @@ public class OverlayService extends Service {
                     if (b != null && b.length == 34) drawSkel(c, b, col);
                 }
                 if (showBox)
-                    c.drawRect(hx - bw / 2, top, hx + bw / 2, bottom, pBox);
+                    c.drawRect(boxL, boxT, boxR, boxB, pBox);
                 if (showHeadDot)
                     c.drawCircle(hx, hy, 3.5f * density, pHeadDot);
 
@@ -292,8 +298,7 @@ public class OverlayService extends Service {
                     c.drawRect(hx - hpW / 2, hpTop, hx + hpW / 2, hpTop + hpH, pHpOut);
                 }
                 if (showName) {
-                    String n = getPlayerName(i);
-                    String label = (i + 1) + ": " + (n != null && !n.isEmpty() ? n : (bot ? "BOT" : "?"));
+                    String label = (i + 1) + ": " + englishName(getPlayerName(i), bot);
                     c.drawText(label, hx, hpTop - 3f * density, pText);
                 }
                 if (showDist)
@@ -314,6 +319,35 @@ public class OverlayService extends Service {
                 drawCounter(c, enemies, bots, density, pillCy, pillH, true);
             drawFooter(c, density);
             postInvalidateDelayed(16);
+        }
+
+        // Bounding box of all valid bones (x,y pairs), or null when there are too few
+        private float[] playerBounds(int i) {
+            if (!hasBones(i)) return null;
+            float[] b = getBones(i);
+            if (b == null || b.length != 34) return null;
+            float minX = Float.MAX_VALUE, minY = Float.MAX_VALUE, maxX = -Float.MAX_VALUE, maxY = -Float.MAX_VALUE;
+            int n = 0;
+            for (int k = 0; k + 1 < b.length; k += 2) {
+                float x = b[k], y = b[k + 1];
+                if (x == 0f && y == 0f) continue;
+                minX = Math.min(minX, x); minY = Math.min(minY, y);
+                maxX = Math.max(maxX, x); maxY = Math.max(maxY, y);
+                n++;
+            }
+            return n >= 2 ? new float[] { minX, minY, maxX, maxY } : null;
+        }
+
+        // Names from the game can be Chinese (training bots etc). Show English instead.
+        private static String englishName(String n, boolean bot) {
+            if (n == null || n.isEmpty()) return bot ? "BOT" : "?";
+            boolean cjk = false;
+            for (int k = 0; k < n.length(); k++) if (n.charAt(k) >= 0x2E80) { cjk = true; break; }
+            if (!cjk) return n;
+            if (n.contains("训练机器人")) return "Training Bot";
+            if (n.contains("机器人")) return "Bot";
+            if (n.contains("训练")) return "Training";
+            return bot ? "Bot" : "Player";
         }
 
         // Vehicle labels, and the grenade ring + warning
