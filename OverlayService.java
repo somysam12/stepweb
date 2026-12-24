@@ -93,6 +93,7 @@ public class OverlayService extends Service {
 
     // ── JNI ─────────────────────────────────────────────────────────────────
     public static native void getReady(int w, int h);
+    public static native void setScreenSize(int w, int h);
     public static native void stopHack();
     public static native void SettingValue(int code, boolean val);
     public static native void SettingMemory(int code, boolean val);
@@ -156,7 +157,15 @@ public class OverlayService extends Service {
         private final Paint pKnock   = mk(Color.YELLOW, 3f,   false);
         private final Paint pHeadDot = mk(Color.CYAN,   4f,   true);
         private final Paint pText;
+        private final Paint pTextCenter;
         private final Paint pAlert;
+        private final Paint pBotLine = mk(Color.WHITE, 2f,   false);
+        private final Paint pBotBox  = mk(Color.WHITE, 1.5f, false);
+        private final Paint pBg      = mk(Color.argb(170, 0, 0, 0), 0f, true);
+        private final Paint pCounter;
+        private final Paint pSep;
+        private final Paint pDot     = mk(Color.RED, 0f, true);
+        private static final float COUNT_RADIUS_M = 300f;
 
         ESPView(Context c) {
             super(c);
@@ -166,6 +175,12 @@ public class OverlayService extends Service {
             pText.setTextSize(26f);
             pText.setAntiAlias(true);
             pText.setShadowLayer(3, 0, 0, Color.BLACK);
+            pTextCenter = new Paint(pText);
+            pTextCenter.setTextAlign(Paint.Align.CENTER);
+            pCounter = new Paint(pText);
+            pCounter.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+            pSep = new Paint(pText);
+            pSep.setColor(Color.GRAY);
             pAlert = new Paint();
             pAlert.setColor(Color.RED);
             pAlert.setTextSize(28f);
@@ -180,50 +195,105 @@ public class OverlayService extends Service {
             p.setAntiAlias(true); return p;
         }
 
+        @Override protected void onSizeChanged(int w, int h, int ow, int oh) {
+            super.onSizeChanged(w, h, ow, oh);
+            setScreenSize(Math.max(w, h), Math.min(w, h));
+        }
+
         @Override protected void onDraw(Canvas c) {
             super.onDraw(c);
-            // Direct reader (libhack.so) supersedes the sock64 socket connection check
             if (!isConnected()) { postInvalidateDelayed(100); return; }
+            float density = getResources().getDisplayMetrics().density;
             int count = getPlayerCount();
+            int enemies = 0, bots = 0;
             for (int i = 0; i < count; i++) {
                 float[] head = getHeadPos(i);
                 float[] root = getRootPos(i);
                 if (head == null || root == null) continue;
                 float hx = head[0], hy = head[1], rx = root[0], ry = root[1];
                 if (hx == 0 && hy == 0) continue;
-                boolean knock = isPlayerKnocked(i);
+                float dist = getPlayerDistance(i);
                 boolean bot   = isPlayerBot(i);
-                float hp = getPlayerHealth(i);
-                float bh = ry - hy;
+                boolean knock = isPlayerKnocked(i);
+                if (dist <= COUNT_RADIUS_M) { if (bot) bots++; else enemies++; }
+
+                float bh = Math.abs(ry - hy);
                 float bw = bh / 2.5f;
-                Paint lineColor = knock ? pKnock : pLine;
-                Paint boxColor  = knock ? pKnock : pBox;
+                Paint lineColor = knock ? pKnock : (bot ? pBotLine : pLine);
+                Paint boxColor  = knock ? pKnock : (bot ? pBotBox  : pBox);
 
                 if (showLine)
-                    c.drawLine(getWidth() / 2f, getHeight(), hx, hy, lineColor);
+                    c.drawLine(getWidth() / 2f, 0f, hx, hy, lineColor);
                 if (showBox)
                     c.drawRect(hx - bw / 2, hy, hx + bw / 2, ry, boxColor);
-                if (showHealth && hp > 0) {
-                    pHealth.setStyle(Paint.Style.FILL);
-                    c.drawRect(hx - bw / 2 - 6, ry - bh * (hp / 100f),
-                               hx - bw / 2 - 2, ry, pHealth);
-                }
                 if (showSkel && hasBones(i)) {
                     float[] b = getBones(i);
                     if (b != null && b.length == 34) drawSkel(c, b);
                 }
                 if (showHeadDot)
                     c.drawCircle(hx, hy, 5f, pHeadDot);
+                if (showHealth) {
+                    float hp = Math.max(0f, Math.min(100f, getPlayerHealth(i)));
+                    float barW = Math.max(40f * density, bw), barH = 5f * density;
+                    float barTop = hy - 46f * density;
+                    c.drawRect(hx - barW / 2, barTop, hx + barW / 2, barTop + barH, pBg);
+                    c.drawRect(hx - barW / 2, barTop, hx - barW / 2 + barW * hp / 100f, barTop + barH,
+                               knock ? pKnock : pHealth);
+                }
                 if (showName) {
                     String n = getPlayerName(i);
-                    c.drawText(n != null ? n : "?", hx, hy - 6, pText);
+                    String label = (i + 1) + ": " + (n != null && !n.isEmpty() ? n : "?");
+                    c.drawText(label, hx, hy - 52f * density, pTextCenter);
                 }
                 if (showDist)
-                    c.drawText(String.format("%.0fm", getPlayerDistance(i)), hx, hy - 22, pText);
+                    c.drawText(String.format("%.0f M", dist), rx, ry + 22f * density, pTextCenter);
                 if (showAlert && !bot && !knock)
                     c.drawText("!", hx + bw / 2 + 4, hy + 10, pAlert);
             }
+            drawCounter(c, enemies, bots, density);
             postInvalidateDelayed(16);
+        }
+
+        private void drawCounter(Canvas c, int enemies, int bots, float density) {
+            float h = 28f * density;
+            float cy = getHeight() * 0.10f;
+            pCounter.setTextSize(h * 0.55f);
+            pSep.setTextSize(h * 0.55f);
+            java.util.ArrayList<String> parts = new java.util.ArrayList<>();
+            java.util.ArrayList<Integer> dots = new java.util.ArrayList<>();
+            if (enemies == 0 && bots == 0) {
+                parts.add("CLEAR"); dots.add(0);
+                pCounter.setColor(Color.GREEN);
+            } else {
+                pCounter.setColor(Color.WHITE);
+                if (enemies > 0) { parts.add("Player - " + enemies); dots.add(Color.RED); }
+                if (bots > 0)    { parts.add("Bot - " + bots);       dots.add(Color.WHITE); }
+            }
+            float gap = h * 0.25f, dotR = h * 0.18f;
+            float total = 0;
+            for (int k = 0; k < parts.size(); k++) {
+                if (k > 0) total += gap * 2 + pSep.measureText("|");
+                total += (dots.get(k) != 0 ? dotR * 2 + gap : 0) + pCounter.measureText(parts.get(k));
+            }
+            float pad = h * 0.7f;
+            float left = getWidth() / 2f - (total + pad * 2) / 2f;
+            c.drawRoundRect(new android.graphics.RectF(left, cy - h / 2, left + total + pad * 2, cy + h / 2),
+                            h / 2, h / 2, pBg);
+            float baseY = cy - (pCounter.descent() + pCounter.ascent()) / 2f;
+            float x = left + pad;
+            for (int k = 0; k < parts.size(); k++) {
+                if (k > 0) {
+                    c.drawText("|", x + gap, baseY, pSep);
+                    x += gap * 2 + pSep.measureText("|");
+                }
+                if (dots.get(k) != 0) {
+                    pDot.setColor(dots.get(k));
+                    c.drawCircle(x + dotR, cy, dotR, pDot);
+                    x += dotR * 2 + gap;
+                }
+                c.drawText(parts.get(k), x, baseY, pCounter);
+                x += pCounter.measureText(parts.get(k));
+            }
         }
 
         private void drawSkel(Canvas c, float[] b) {
@@ -400,9 +470,14 @@ public class OverlayService extends Service {
             w, h, overlayType(),
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE |
             WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE |
-            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN |
+            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
             PixelFormat.TRANSLUCENT);
         lp.gravity = Gravity.TOP | Gravity.START;
+        lp.x = 0;
+        lp.y = 0;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P)
+            lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
         wm.addView(espView, lp);
         // Kick off the draw loop immediately
         espView.post(() -> espView.invalidate());

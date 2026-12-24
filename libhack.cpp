@@ -175,6 +175,12 @@ Java_com_zero_esterfucks_OverlayService_getReady(JNIEnv*, jclass, jint w, jint h
 }
 
 JNIEXPORT void JNICALL
+Java_com_zero_esterfucks_OverlayService_setScreenSize(JNIEnv*, jclass, jint w, jint h) {
+    g_screenW = w;
+    g_screenH = h;
+}
+
+JNIEXPORT void JNICALL
 Java_com_zero_esterfucks_OverlayService_stopHack(JNIEnv*, jclass) {
     g_running = false;
     if (g_threadStarted) {
