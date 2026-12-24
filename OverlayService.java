@@ -144,6 +144,8 @@ public class OverlayService extends Service {
         boolean showVehicle, showGrenade;
         private final Paint pGrenFill   = mk(Color.argb(60, 255, 70, 50), 0f, true);
         private final Paint pGrenStroke = mk(Color.rgb(255, 70, 50), 2f, false);
+        private final Paint pWarnBg     = mk(Color.argb(200, 20, 10, 12), 0f, true);
+        private final Paint pWarnText   = new Paint();
         // Aim FOV circle (screen centre, radius = aim range in px)
         volatile boolean aimOn, showFov;
         volatile float   fovR = 300f;
@@ -292,7 +294,7 @@ public class OverlayService extends Service {
                 if (!drawErrLogged) { drawErrLogged = true; EsterLog.err("onDraw", ex); }
             }
 
-            try { drawVehiclesAndGrenades(c, density); }
+            try { drawVehiclesAndGrenades(c, density, pillCy + pillH + 6f * density); }
             catch (RuntimeException ex) { if (!drawErrLogged) { drawErrLogged = true; EsterLog.err("vehGren", ex); } }
             if (aimOn && showFov && fovR > 0f)
                 c.drawCircle(sw / 2f, sh / 2f, fovR, pFov);
@@ -303,8 +305,8 @@ public class OverlayService extends Service {
             postInvalidateDelayed(16);
         }
 
-        // Vehicle name + distance, and grenade blast circle with warning text (removed when the grenade is gone)
-        private void drawVehiclesAndGrenades(Canvas c, float density) {
+        // Vehicle labels, grenade blast circles, and a grenade warning under the counter pill
+        private void drawVehiclesAndGrenades(Canvas c, float density, float warnTop) {
             if (showVehicle) {
                 float[] vi = getVehicleInfo();
                 String[] vn = getVehicleNames();
@@ -312,23 +314,36 @@ public class OverlayService extends Service {
                     pText.setColor(Color.rgb(120, 220, 255));
                     for (int i = 0; i < vn.length && i * 4 + 3 < vi.length; i++) {
                         if (vi[i * 4 + 2] < 0.5f) continue;
-                        c.drawText(String.format("%s  %.0f m", vn[i], vi[i * 4 + 3]), vi[i * 4], vi[i * 4 + 1], pText);
+                        float yOff = (i % 3) * 13f * density;   // stagger so neighbouring labels do not overlap
+                        c.drawText(String.format("%s  %.0f m", vn[i], vi[i * 4 + 3]),
+                                   vi[i * 4], vi[i * 4 + 1] + yOff, pText);
                     }
                 }
             }
             if (showGrenade) {
                 float[] gi = getGrenadeInfo();
-                if (gi != null) {
-                    pText.setColor(Color.rgb(255, 90, 70));
+                if (gi != null && gi.length >= 5) {
+                    float nearest = Float.MAX_VALUE;
                     for (int i = 0; i + 4 < gi.length; i += 5) {
-                        if (gi[i + 2] < 0.5f) continue;
-                        float x = gi[i], y = gi[i + 1], r = gi[i + 3];
-                        if (r > 1f) { c.drawCircle(x, y, r, pGrenFill); c.drawCircle(x, y, r, pGrenStroke); }
-                        c.drawText(String.format("GRENADE  %.0f m", gi[i + 4]), x,
-                                   y - Math.max(r, 10f * density) - 6f * density, pText);
+                        nearest = Math.min(nearest, gi[i + 4]);
+                        if (gi[i + 2] < 0.5f || gi[i + 3] <= 1f) continue;
+                        c.drawCircle(gi[i], gi[i + 1], gi[i + 3], pGrenFill);
+                        c.drawCircle(gi[i], gi[i + 1], gi[i + 3], pGrenStroke);
+                    }
+                    if (nearest != Float.MAX_VALUE) {
+                        float w = 190f * density, h = 26f * density;
+                        float cx = getWidth() / 2f;
+                        android.graphics.RectF box = new android.graphics.RectF(cx - w / 2f, warnTop, cx + w / 2f, warnTop + h);
+                        c.drawRoundRect(box, h / 2f, h / 2f, pWarnBg);
+                        c.drawRoundRect(box, h / 2f, h / 2f, pGrenStroke);
+                        pWarnText.setColor(Color.rgb(255, 90, 70));
+                        pWarnText.setAntiAlias(true);
+                        pWarnText.setTextAlign(Paint.Align.CENTER);
+                        pWarnText.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+                        pWarnText.setTextSize(h * 0.55f);
+                        c.drawText(String.format("GRENADE  %.0f m", nearest), cx, warnTop + h * 0.72f, pWarnText);
                     }
                 }
-                pText.setColor(Color.WHITE);
             }
         }
 

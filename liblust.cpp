@@ -162,18 +162,42 @@ static const float     kBlastRadiusCm = 500.f;  // placeholder impact radius: 5 
 
 static const char* vehicleLabel(const char* n) {
     if (strstr(n, "Controller") || strstr(n, "AIC")) return nullptr;
+    // Shape names from the reference SDK (ESTExtraVehicleShapeType)
     static const struct { const char* key; const char* label; } kVeh[] = {
-        {"Dacia", "Dacia"}, {"UAZ", "UAZ"}, {"Buggy", "Buggy"}, {"Motorbike", "Motorbike"},
-        {"Mirado", "Mirado"}, {"PickUp", "Pickup"}, {"Rony", "Rony"}, {"Aquarail", "Aquarail"},
-        {"PG117", "PG117"}, {"Scooter", "Scooter"}, {"MiniBus", "Mini Bus"}, {"TukTuk", "TukTuk"},
-        {"Vehicle", "Vehicle"},
+        {"Motorbike", "Motorbike"}, {"Dacia", "Dacia"}, {"MiniBus", "Mini Bus"}, {"PickUp", "Pick Up"},
+        {"Buggy", "Buggy"}, {"UAZ", "UAZ"}, {"PG117", "PG117"}, {"Aquarail", "Aquarail"},
+        {"Mirado", "Mirado"}, {"Rony", "Rony"}, {"Scooter", "Scooter"}, {"SnowMobile", "Snow Mobile"},
+        {"TukTuk", "Tuk Tuk"}, {"SnowBike", "Snow Bike"}, {"Surfboard", "Surf Board"},
+        {"Snowboard", "Snow Board"}, {"UH60", "UH60"}, {"Amphibious", "Amphibious"}, {"LadaNiva", "Lada Niva"},
     };
     for (const auto& v : kVeh) if (strstr(n, v.key)) return v.label;
     return nullptr;
 }
 
 static bool isGrenadeName(const char* n) {
-    return strstr(n, "Grenade") && !strstr(n, "Predict") && !strstr(n, "Mark");
+    if (!(strstr(n, "Grenade") || strstr(n, "Frag") || strstr(n, "Molotov"))) return false;
+    static const char* kBad[] = {"Predict", "Mark", "Pickup", "Loot", "Item", "Icon", "Drop", "UI",
+                                 "Widget", "Box", "Spawn", "Shop"};
+    for (const char* bad : kBad) if (strstr(n, bad)) return false;
+    return true;
+}
+
+// Names logged in the debug output (helps to find the real class names on device)
+static bool isInterestingName(const char* n) {
+    static const char* kTok[] = {"Gren", "Frag", "Molo", "Veh", "Car", "Bike", "Cart", "Board",
+                                 "Mobile", "Boat", "Truck", "Scoot", "Buggy", "Dacia"};
+    for (const char* t : kTok) if (strstr(n, t)) return true;
+    return false;
+}
+
+static const float kMaxVehicleM  = 400.f;   // ignore vehicles farther than this
+static const float kMaxGrenadeM  = 60.f;    // ignore grenade-like actors farther than this (pickups)
+
+template <typename T>
+static bool sameLocation(const T* arr, int n, Vec3 p) {
+    for (int i = 0; i < n; i++)
+        if (arr[i].Location.X == p.X && arr[i].Location.Y == p.Y && arr[i].Location.Z == p.Z) return true;
+    return false;
 }
 
 static bool readActorLocation(uintptr_t actor, Vec3& out) {
@@ -477,6 +501,7 @@ static void* grsoThreadFunc(void*) {
         bool aimAllowed = request.otherFeature.Aimbot &&
                           (!request.options.pour || selfFiring);   // pour = "aim only while firing"
         int actorCount = (ActorArray.count > 0 && ActorArray.count < 200000) ? ActorArray.count : 0;
+        int dbgBudget = (loopCount % 300 == 0) ? 8 : 0;
         for (int i = 0; i < actorCount && resp.PlayerCount < maxplayerCount; i++) {
             uintptr_t pBase = ActorArray[i];
             if (!isValid64(pBase)) continue;
@@ -485,37 +510,42 @@ static void* grsoThreadFunc(void*) {
             getGNameRes(gname, pBase, name);
             if (strlen(name) < 5) continue;
 
-            if (request.otherFeature.ShowVehicle) {
-                const char* vlabel = vehicleLabel(name);
-                if (vlabel && resp.VehicleCount < maxvehicleCount) {
+            if (request.otherFeature.ShowVehicle || request.otherFeature.ShowGrenade) {
+                const char* vlabel = (request.otherFeature.ShowVehicle && resp.VehicleCount < maxvehicleCount)
+                                         ? vehicleLabel(name) : nullptr;
+                bool nade = request.otherFeature.ShowGrenade && resp.GrenadeCount < maxgrenadeCount &&
+                            isGrenadeName(name);
+                bool interesting = dbgBudget > 0 && isInterestingName(name);
+                if (vlabel || nade || interesting) {
                     Vec3 loc;
-                    if (readActorLocation(pBase, loc)) {
-                        VehicleData& v = resp.Vehicles[resp.VehicleCount++];
-                        strncpy(v.VehicleName, vlabel, sizeof(v.VehicleName) - 1);
-                        v.Location = loc;
-                        v.Distance = sqrtf((loc.X - MyPos.X) * (loc.X - MyPos.X) +
+                    if (readActorLocation(pBase, loc) && fabsf(loc.X) + fabsf(loc.Y) + fabsf(loc.Z) > 1.f) {
+                        float dist = sqrtf((loc.X - MyPos.X) * (loc.X - MyPos.X) +
                                            (loc.Y - MyPos.Y) * (loc.Y - MyPos.Y) +
                                            (loc.Z - MyPos.Z) * (loc.Z - MyPos.Z)) / 100.f;
-                        projectToScreen(cameraView, loc, (float)width, (float)height, v.Screen, v.OnScreen);
-                    }
-                }
-            }
-
-            if (request.otherFeature.ShowGrenade && isGrenadeName(name) && resp.GrenadeCount < maxgrenadeCount) {
-                Vec3 loc;
-                if (readActorLocation(pBase, loc)) {
-                    GrenadeData& g = resp.Grenade[resp.GrenadeCount++];
-                    g.type = 0;
-                    g.Location = loc;
-                    g.Distance = sqrtf((loc.X - MyPos.X) * (loc.X - MyPos.X) +
-                                       (loc.Y - MyPos.Y) * (loc.Y - MyPos.Y) +
-                                       (loc.Z - MyPos.Z) * (loc.Z - MyPos.Z)) / 100.f;
-                    projectToScreen(cameraView, loc, (float)width, (float)height, g.Screen, g.OnScreen);
-                    if (g.OnScreen) {
-                        Vec3 edge = loc;
-                        edge.X += kBlastRadiusCm;
-                        Vec2 se = World2ScreenMain(cameraView, edge);
-                        g.ScreenRadius = hypotf(se.X - g.Screen.X, se.Y - g.Screen.Y);
+                        if (interesting) {
+                            grso_log("cand %s veh=%d gren=%d dist=%.0f", name, vlabel != nullptr, nade, dist);
+                            dbgBudget--;
+                        }
+                        if (vlabel && dist <= kMaxVehicleM && !sameLocation(resp.Vehicles, resp.VehicleCount, loc)) {
+                            VehicleData& v = resp.Vehicles[resp.VehicleCount++];
+                            strncpy(v.VehicleName, vlabel, sizeof(v.VehicleName) - 1);
+                            v.Location = loc;
+                            v.Distance = dist;
+                            projectToScreen(cameraView, loc, (float)width, (float)height, v.Screen, v.OnScreen);
+                        }
+                        if (nade && dist <= kMaxGrenadeM && !sameLocation(resp.Grenade, resp.GrenadeCount, loc)) {
+                            GrenadeData& g = resp.Grenade[resp.GrenadeCount++];
+                            g.type = 0;
+                            g.Location = loc;
+                            g.Distance = dist;
+                            projectToScreen(cameraView, loc, (float)width, (float)height, g.Screen, g.OnScreen);
+                            if (g.OnScreen) {
+                                Vec3 edge = loc;
+                                edge.X += kBlastRadiusCm;
+                                Vec2 se = World2ScreenMain(cameraView, edge);
+                                g.ScreenRadius = hypotf(se.X - g.Screen.X, se.Y - g.Screen.Y);
+                            }
+                        }
                     }
                 }
             }
