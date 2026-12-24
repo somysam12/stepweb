@@ -563,12 +563,14 @@ public class OverlayService extends Service {
         // Transparent floating logo: no background, just the name
         TextView tv = new TextView(this);
         tv.setText("ZK");
-        tv.setTextColor(0xFFFF4500);
-        tv.setTextSize(16);
+        tv.setTextColor(Color.WHITE);
+        tv.setTextSize(22);
         tv.setTypeface(null, Typeface.BOLD);
         tv.setGravity(Gravity.CENTER);
-        tv.setShadowLayer(6, 0, 0, Color.BLACK);
-        tv.setPadding(8, 8, 8, 8);
+        tv.setShadowLayer(12, 0, 0, 0xFFFF4500);   // orange glow keeps it readable on any background
+        tv.setMinWidth(dp(48));
+        tv.setMinHeight(dp(48));
+        tv.setPadding(dp(6), dp(6), dp(6), dp(6));
         tv.setBackground(null);
         return tv;
     }
