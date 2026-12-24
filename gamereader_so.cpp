@@ -1,0 +1,414 @@
+/**
+ * gamereader_so.cpp — in-game memory reader, built as libgamereader.so
+ *
+ * This library is loaded INTO the game process (com.zero.esterfucks:p1 = BGMI)
+ * via AppLifecycleCallback.beforeApplicationOnCreate.  Running inside the game
+ * process means ALL memory reads are self-reads — process_vm_readv(getpid(), ...)
+ * always succeeds with no ptrace / Yama restriction.
+ *
+ * Socket role: CLIENT — connects to the \0XARG server in libhack.so (host process).
+ * Protocol: receive length-prefixed Request, build Response from game memory, send it.
+ */
+
+#include "INCLUDE/struct.h"      // Response, PlayerData, PlayerBone, Request, etc.
+#include "INCLUDE/CameraView.h"
+#include "INCLUDE/Offsets2.h"
+#include "INCLUDE/Offsets.h"
+#include "INCLUDE/AimTouch.hpp"
+
+#include <pthread.h>
+#include <unistd.h>
+#include <cstdio>
+#include <cstdarg>
+#include <cstring>
+#include <ctime>
+#include <cerrno>
+#include <cstdlib>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <arpa/inet.h>
+#include <android/log.h>
+#include <jni.h>
+
+// ── File logger (same ZeroFail.txt as Java side) ─────────────────────────────
+static void grso_log(const char* fmt, ...) {
+    FILE* f = fopen("/storage/emulated/0/Download/ZeroFail.txt", "a");
+    if (!f) f = fopen("/sdcard/Download/ZeroFail.txt", "a");
+    if (!f) return;
+    time_t t = time(nullptr);
+    struct tm tm_info;
+    localtime_r(&t, &tm_info);
+    char ts[32];
+    strftime(ts, sizeof(ts), "%m-%d %H:%M:%S.000", &tm_info);
+    fprintf(f, "%s | [grso] ", ts);
+    va_list ap;
+    va_start(ap, fmt);
+    vfprintf(f, fmt, ap);
+    va_end(ap);
+    fputc('\n', f);
+    fclose(f);
+}
+
+// ── Socket client (connects to libhack.so server on \0XARG) ──────────────────
+#define GRSO_SOCKET_NAME "XARG"   // abstract socket, prepend \0
+static int g_sock = -1;
+
+static bool grso_connect() {
+    g_sock = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (g_sock < 0) return false;
+    struct sockaddr_un addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sun_family = AF_UNIX;
+    addr.sun_path[0] = '\0';
+    memcpy(addr.sun_path + 1, GRSO_SOCKET_NAME, 4); // "XARG"
+    // addrlen = sizeof(sa_family_t) + 1 (\0) + 4 (XARG) = 2 + 5 = 7
+    if (connect(g_sock, (struct sockaddr*)&addr, 7) == 0)
+        return true;
+    close(g_sock);
+    g_sock = -1;
+    return false;
+}
+
+static bool grso_send_raw(const void* data, size_t len) {
+    const char* p = (const char*)data;
+    while (len > 0) {
+        ssize_t n;
+        do { n = write(g_sock, p, len); } while (n == -1 && errno == EINTR);
+        if (n <= 0) { close(g_sock); g_sock = -1; return false; }
+        p += n; len -= n;
+    }
+    return true;
+}
+
+static bool grso_recv_raw(void* data, size_t len) {
+    char* p = (char*)data;
+    while (len > 0) {
+        ssize_t n;
+        do { n = read(g_sock, p, len); } while (n == -1 && errno == EINTR);
+        if (n <= 0) { close(g_sock); g_sock = -1; return false; }
+        p += n; len -= n;
+    }
+    return true;
+}
+
+// Length-prefixed send: uint32_t (network order) + data
+static bool grso_send(const void* data, uint32_t len) {
+    uint32_t nlen = htonl(len);
+    return grso_send_raw(&nlen, 4) && grso_send_raw(data, len);
+}
+
+// Length-prefixed recv: read uint32_t length then data into fixed buffer
+static bool grso_recv(void* data, uint32_t expectedLen) {
+    uint32_t nlen = 0;
+    if (!grso_recv_raw(&nlen, 4)) return false;
+    uint32_t len = ntohl(nlen);
+    if (len != expectedLen) {
+        // drain and bail
+        char dummy[32]; size_t drain = len;
+        while (drain > 0) {
+            size_t chunk = drain < sizeof(dummy) ? drain : sizeof(dummy);
+            if (!grso_recv_raw(dummy, chunk)) return false;
+            drain -= chunk;
+        }
+        return false;
+    }
+    return grso_recv_raw(data, len);
+}
+
+// ── Helpers duplicated from Main64.cpp (avoid ODR with libhack.so) ───────────
+
+static struct Vec2 GetBonePosGRSO(uintptr_t pBase, int boneIdx, CameraView& cv) {
+    uintptr_t boneAddr = getA(pBase + OffsetsAll64::Mesh);
+    struct D3DMatrix baseMatrix = getOMatrix(boneAddr + OffsetsAll64::FixAttachInfoList + 0x10);
+    boneAddr = getA(boneAddr + OffsetsAll64::StaticMesh);
+    struct D3DMatrix oMatrix = getOMatrix(boneAddr + boneIdx * 48);
+    return World2ScreenMain(cv, mat2Cord(oMatrix, baseMatrix));
+}
+
+static Vec3 GetBoneFromIdxGRSO(uintptr_t actor, int idx) {
+    uintptr_t boneAddr = getA(actor + OffsetsAll64::Mesh);
+    struct D3DMatrix baseMatrix = getOMatrix(boneAddr + OffsetsAll64::FixAttachInfoList + 0x10);
+    boneAddr = getA(boneAddr + OffsetsAll64::StaticMesh);
+    struct D3DMatrix oMatrix = getOMatrix(boneAddr + idx * 48);
+    return mat2Cord(oMatrix, baseMatrix);
+}
+
+static PlayerBone GetPlayerBoneGRSO(uintptr_t pBase, CameraView& cv, bool isTrain, bool isMetro) {
+    PlayerBone b;
+    b.isBone = true;
+    int bones[16] = {6, 5, 5, 1, 12, 33, 13, 34, 14, 35, 53, 57, 54, 58, 55, 59};
+    if (isMetro) {
+        int m[16] = {6, 5, 5, 1, 8, 14, 9, 15, 10, 16, 19, 22, 20, 23, 21, 24};
+        memcpy(bones, m, sizeof(bones));
+    } else if (isTrain) {
+        int t[16] = {6, 5, 4, 1, 14, 35, 15, 36, 16, 37, 55, 59, 56, 60, 57, 61};
+        memcpy(bones, t, sizeof(bones));
+    }
+    b.head   = GetBonePosGRSO(pBase, bones[0],  cv);
+    b.neck   = GetBonePosGRSO(pBase, bones[1],  cv);
+    b.cheast = GetBonePosGRSO(pBase, bones[2],  cv);
+    b.pelvis = GetBonePosGRSO(pBase, bones[3],  cv);
+    b.lSh    = GetBonePosGRSO(pBase, bones[4],  cv);
+    b.rSh    = GetBonePosGRSO(pBase, bones[5],  cv);
+    b.lElb   = GetBonePosGRSO(pBase, bones[6],  cv);
+    b.rElb   = GetBonePosGRSO(pBase, bones[7],  cv);
+    b.lWr    = GetBonePosGRSO(pBase, bones[8],  cv);
+    b.rWr    = GetBonePosGRSO(pBase, bones[9],  cv);
+    b.lTh    = GetBonePosGRSO(pBase, bones[10], cv);
+    b.rTh    = GetBonePosGRSO(pBase, bones[11], cv);
+    b.lKn    = GetBonePosGRSO(pBase, bones[12], cv);
+    b.rKn    = GetBonePosGRSO(pBase, bones[13], cv);
+    b.lAn    = GetBonePosGRSO(pBase, bones[14], cv);
+    b.rAn    = GetBonePosGRSO(pBase, bones[15], cv);
+    return b;
+}
+
+static PlayerWeapon GetPlayerWeaponGRSO(uintptr_t base) {
+    PlayerWeapon p;
+    uintptr_t addr[3];
+    vm_readv(getA(base + OffsetsAll64::Children), addr, sizeof(addr));
+    for (int i = 0; i < (int)(sizeof(addr)/sizeof(uintptr_t)); i++) {
+        if (isValid64(addr[0]) && getI(addr[i] + OffsetsAll64::DrawShootLineTime) == 2) {
+            p.isWeapon = true;
+            p.id   = getI(getA(addr[i] + OffsetsAll64::WeaponEntityComp) + OffsetsAll64::WeaponId);
+            p.ammo = getI(addr[i] + OffsetsAll64::CurBulletNumInClip);
+        }
+    }
+    return p;
+}
+
+// ── Main reader thread ────────────────────────────────────────────────────────
+
+static void* grsoThreadFunc(void*) {
+    grso_log("gamereader thread START  pid=%d", getpid());
+
+    // Connect to libhack.so server (up to 60 retries — game might start before service)
+    for (int r = 0; r < 60; r++) {
+        if (grso_connect()) { grso_log("connected on retry %d", r + 1); break; }
+        if (r % 5 == 0) grso_log("connect fail %d/60", r + 1);
+        sleep(1);
+    }
+    if (g_sock < 0) {
+        grso_log("FAIL: could not connect to \0XARG server — aborting");
+        return nullptr;
+    }
+
+    // We ARE the game process — set global pid for pvm()/vm_readv()
+    pid = getpid();
+
+    // Determine game type from filesDir file (host writes it before loading us)
+    int gameType = 3; // default BGMI
+    FILE* tf = fopen("/data/data/com.zero.esterfucks/files/gametype.bin", "rb");
+    if (!tf) tf = fopen("/data/user/0/com.zero.esterfucks/files/gametype.bin", "rb");
+    if (tf) {
+        int b = fgetc(tf);
+        if (b >= 1 && b <= 3) gameType = b;
+        fclose(tf);
+    }
+    grso_log("gameType=%d  pid=%d", gameType, pid);
+
+    OffsetsAll64::GameType64(gameType);
+    OffsetsGame::GameOffset(gameType);
+    OffsetsAllBt64::GameType64(gameType);
+    using namespace OffsetsAllBt64;
+
+    // Wait for libUE4.so to appear in our maps (up to 120s)
+    uintptr_t base = 0;
+    for (int w = 0; w < 120 && base == 0; w++) {
+        base = getBase();
+        if (base == 0) {
+            if (w % 10 == 0) grso_log("waiting for base... %d/120s", w + 1);
+            sleep(1);
+        }
+    }
+    if (base == 0) {
+        grso_log("FAIL: libUE4.so never appeared in maps — aborting");
+        close(g_sock); g_sock = -1;
+        return nullptr;
+    }
+    grso_log("base=0x%lx  GNames=0x%lx  GWorld=0x%lx",
+             (unsigned long)base,
+             (unsigned long)OffsetsGame::GNames,
+             (unsigned long)OffsetsGame::GWorld);
+
+    // Exchange initial handshake with server:
+    // Server sends a Request with Mode=1 (init) first
+    Request request{};
+    if (!grso_recv(&request, sizeof(request))) {
+        grso_log("FAIL: did not receive init Request from server");
+        close(g_sock); g_sock = -1;
+        return nullptr;
+    }
+    grso_log("init Request received Mode=%d  screen=%dx%d",
+             request.Mode, request.ScreenWidth, request.ScreenHeight);
+
+    width  = request.ScreenWidth  ? request.ScreenWidth  : 1080;
+    height = request.ScreenHeight ? request.ScreenHeight : 2400;
+
+    // Send an initial empty Response to ACK
+    Response emptyResp{};
+    grso_send(&emptyResp, sizeof(emptyResp));
+
+    grso_log("entering main loop...");
+    int loopCount = 0;
+
+    // Main loop: receive Request → build Response → send back
+    while (grso_recv(&request, sizeof(request))) {
+        loopCount++;
+
+        width  = request.ScreenWidth  ? request.ScreenWidth  : width;
+        height = request.ScreenHeight ? request.ScreenHeight : height;
+
+        if (loopCount % 100 == 0)
+            grso_log("loop#%d  base=0x%lx  pid=%d", loopCount, (unsigned long)base, pid);
+
+        // Check base periodically
+        if (loopCount % 1000 == 0 && base == 0) {
+            base = getBase();
+            if (base == 0) {
+                grso_log("base still 0 — game unloaded?");
+                Response emptyR{}; grso_send(&emptyR, sizeof(emptyR));
+                continue;
+            }
+        }
+
+        Response resp{};
+        memset(&resp, 0, sizeof(resp));
+
+        auto uWorld        = getA(getA(base + OffsetsGame::GWorld) - 0x20);
+        if (!isValid64(uWorld)) { grso_send(&resp, sizeof(resp)); continue; }
+
+        auto level         = getA(uWorld + OffsetsAll64::PersistentLevel);
+        auto netDriver     = getA(uWorld + OffsetsAll64::NetDriver);
+        auto serverCon     = getA(netDriver + OffsetsAll64::ServerConnection);
+        auto playerController = getA(serverCon + OffsetsAll64::PlayerController);
+        auto uMyObject     = getA(playerController + OffsetsAll64::STExtraBaseCharacter);
+        auto gname         = getA(getA(base + OffsetsGame::GNames) + 0x110);
+        auto CameraManager = getA(playerController + OffsetsAll64::PlayerCameraManager);
+        auto LocalPlayer   = getA(playerController + OffsetsAll64::AcknowledgedPawn);
+
+        FMinimalViewInfo POV;
+        FCameraCacheEntry CameraCache;
+        CameraView cameraView;
+        if (CameraManager) {
+            CameraCache = Read<FCameraCacheEntry>(CameraManager + OffsetsAll64::CameraCache);
+            POV = CameraCache.POV;
+            cameraView = getCameraView(CameraManager + OffsetsAll64::CameraCache + OffsetsAll64::POV);
+        }
+
+        resp.fov    = tanf(POV.FOV * (3.14159265f / 360.0f));
+        resp.InLobby = false;
+
+        auto ActorArray = Read<TArray<uint64_t>>(DecryptActorsArray64(level, 0xA0, 0x448));
+        char name[100];
+        float healthbuff[2];
+        int myteamID = 101;
+        Vec3 MyPos = cameraView.Location;
+
+        for (int i = 0; i < ActorArray.count && resp.PlayerCount < maxplayerCount; i++) {
+            uintptr_t pBase = ActorArray[i];
+            if (!isValid64(pBase)) continue;
+            if (getI(pBase + SIZE) != 8) continue;
+
+            getGNameRes(gname, pBase, name);
+            if (strlen(name) < 5) continue;
+
+            if (strstr(name, "Lobby") || strstr(name, "Lobby_") || strstr(name, "_Lobby"))
+                resp.InLobby = true;
+
+            if (strstr(name, "BP_PlayerPawn") || strstr(name, "BP_PlayerCharacter") ||
+                strstr(name, "CharacterModelTaget") || strstr(name, "BP_PlayerCharacter_Mecha")) {
+
+                if (getI(pBase + OffsetsAll64::bDead)) continue;
+
+                vm_readv(pBase + OffsetsAll64::Health, healthbuff, sizeof(healthbuff));
+                PlayerData* data = &resp.Players[resp.PlayerCount];
+                data->Health = (healthbuff[1] > 0.f) ? (healthbuff[0] / healthbuff[1] * 100.f) : 0.f;
+                data->TeamID = getI(pBase + OffsetsAll64::TeamID);
+                int me = getI(pBase + OffsetsAll64::Role);
+
+                if (me == 258) {
+                    myteamID = data->TeamID;
+                    // Apply memory hacks on self (same process — direct writes work)
+                    if (request.otherFeature.LessRecoil) {
+                        float nv = 3.0f;
+                        vm_writev(base + OffsetsAll64::CustomTimeDilation, &nv, sizeof(nv));
+                    }
+                    if (request.otherFeature.WideView > 0) {
+                        uintptr_t cam = getA(pBase + OffsetsAll64::ThirdPersonCameraComponent);
+                        if (cam) {
+                            static const float fovValues[] = {85,90,95,100,110,120,130,140};
+                            int idx = request.otherFeature.WideView - 1;
+                            if (idx >= 0 && idx < 8) {
+                                float fov = fovValues[idx];
+                                if (getF(cam + OffsetsAll64::FieldOfView) != fov)
+                                    vm_writev(cam + OffsetsAll64::FieldOfView, &fov, sizeof(fov));
+                            }
+                        }
+                    }
+                    if (request.otherFeature.SmallCrosshair) {
+                        uintptr_t wmc = getA(pBase + OffsetsAll64::WeaponManagerComponent);
+                        uintptr_t wep = getA(getA(wmc + OffsetsAll64::CurrentWeaponReplicated) + OffsetsAll64::ShootWeaponEntityComp);
+                        if (wep) {
+                            float zf = 0.f;
+                            if (getF(wep + OffsetsAll64::GameDeviationFactor) != 0.f)
+                                vm_writev(wep + OffsetsAll64::GameDeviationFactor, &zf, sizeof(zf));
+                        }
+                    }
+                    continue;
+                } else if (me != 257) continue;
+
+                if (data->TeamID == myteamID && myteamID <= 100) continue;
+
+                bool isTrain = strstr(name, "CharacterModelTaget") != nullptr;
+                bool isMetro = strstr(name, "PlayerPawn_TPlanAI") != nullptr;
+
+                intptr_t Mesh       = getA(pBase + OffsetsAll64::Mesh);
+                uintptr_t LocalMesh = LocalPlayer ? getA(LocalPlayer + OffsetsAll64::Mesh) : 0;
+                float EntityRender  = getF(Mesh + OffsetsAll64::LastRenderTime);
+
+                Vec3 ObjPos = GetBoneFromIdxGRSO(pBase, 6);
+                data->HeadLocation = World2Screen(cameraView, ObjPos);
+                data->RadarLocation = World2RadarRound(CameraCache, ObjPos,
+                    {(float)(width / 4), (float)(height / 4)}, request.radarSize);
+                data->Distance = getDistance(MyPos, ObjPos);
+
+                data->isVisible  = EntityRender > 0.0f;
+                data->isKnocked  = (data->Health <= 0.f && data->Healthy > 0.f);
+                data->Bone       = GetPlayerBoneGRSO(pBase, cameraView, isTrain, isMetro);
+                data->Weapon     = GetPlayerWeaponGRSO(pBase);
+                strncpy(data->PlayerNameByte, name, sizeof(data->PlayerNameByte) - 1);
+                resp.PlayerCount++;
+            }
+        }
+
+        resp.Success = resp.PlayerCount > 0;
+        if (!grso_send(&resp, sizeof(resp))) {
+            grso_log("send failed — socket closed");
+            break;
+        }
+    }
+
+    grso_log("main loop exited  loopCount=%d", loopCount);
+    if (g_sock >= 0) { close(g_sock); g_sock = -1; }
+    return nullptr;
+}
+
+// ── Library constructor — fires when the .so is dlopen'd ─────────────────────
+
+__attribute__((constructor))
+static void grsoOnLoad() {
+    // Start the reader thread detached — host process starts its server thread
+    // concurrently, so we may need to retry the connect.
+    pthread_t t;
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+    pthread_create(&t, &attr, grsoThreadFunc, nullptr);
+    pthread_attr_destroy(&attr);
+}
+
+// JNI_OnLoad required so the JVM can verify the library is valid
+JNIEXPORT jint JNI_OnLoad(JavaVM*, void*) {
+    return JNI_VERSION_1_6;
+}
