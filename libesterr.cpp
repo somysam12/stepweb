@@ -38,6 +38,8 @@ static bool g_espName       = false;
 static bool g_espHead       = false;
 static bool g_espAlert      = false;
 static bool g_ignoreAi      = false;
+static bool g_espGrenade    = false;
+static bool g_espVehicle    = false;
 
 // Memory hack flags (SettingMemory codes)
 static bool g_lessRecoil    = false;
@@ -53,7 +55,7 @@ static bool g_aimOpen       = false;
 static int  g_aimTarget     = 0;
 static int  g_aimWhen       = 0;
 static int  g_aimBy         = 0;
-static bool g_touchAim      = false;
+static bool g_touchAim      = true;   // always on: aim only while firing
 static bool g_ignoreBot     = false;
 
 // Sliders
@@ -95,6 +97,8 @@ static void buildRequest() {
     f.SmallCrosshair  = g_smallCrosshair;
     f.Aimbot          = g_aimbot;
     f.WideView        = g_wideView;
+    f.ShowVehicle     = g_espVehicle;
+    f.ShowGrenade     = g_espGrenade;
 }
 
 static void* socketThread(void*) {
@@ -195,6 +199,8 @@ Java_com_zero_esterfucks_OverlayService_SettingValue(JNIEnv*, jclass, jint code,
         case 7:  g_espName       = v; break;
         case 8:  g_espHead       = v; break;
         case 9:  g_espAlert      = v; break;
+        case 11: g_espGrenade    = v; break;
+        case 12: g_espVehicle    = v; break;
         case 15: g_ignoreAi      = v; break;
     }
 }
@@ -260,6 +266,52 @@ Java_com_zero_esterfucks_OverlayService_RadarSize(JNIEnv*, jclass, jfloat val) {
 }
 
 // Data getters (called from canvas draw thread)
+
+// Vehicle and grenade data for the overlay
+JNIEXPORT jfloatArray JNICALL
+Java_com_zero_esterfucks_OverlayService_getVehicleInfo(JNIEnv* env, jclass) {
+    int n = g_resp.VehicleCount < 0 ? 0 : (g_resp.VehicleCount > MAX_VEHICLES ? MAX_VEHICLES : g_resp.VehicleCount);
+    jfloatArray arr = env->NewFloatArray(n * 4);
+    if (n == 0) return arr;
+    float buf[MAX_VEHICLES * 4];
+    for (int i = 0; i < n; i++) {
+        const VehicleData& v = g_resp.Vehicles[i];
+        buf[i * 4 + 0] = v.Screen.x;
+        buf[i * 4 + 1] = v.Screen.y;
+        buf[i * 4 + 2] = (float)v.OnScreen;
+        buf[i * 4 + 3] = v.Distance;
+    }
+    env->SetFloatArrayRegion(arr, 0, n * 4, buf);
+    return arr;
+}
+
+JNIEXPORT jobjectArray JNICALL
+Java_com_zero_esterfucks_OverlayService_getVehicleNames(JNIEnv* env, jclass) {
+    int n = g_resp.VehicleCount < 0 ? 0 : (g_resp.VehicleCount > MAX_VEHICLES ? MAX_VEHICLES : g_resp.VehicleCount);
+    jclass strCls = env->FindClass("java/lang/String");
+    jobjectArray arr = env->NewObjectArray(n, strCls, nullptr);
+    for (int i = 0; i < n; i++)
+        env->SetObjectArrayElement(arr, i, env->NewStringUTF(g_resp.Vehicles[i].VehicleName));
+    return arr;
+}
+
+JNIEXPORT jfloatArray JNICALL
+Java_com_zero_esterfucks_OverlayService_getGrenadeInfo(JNIEnv* env, jclass) {
+    int n = g_resp.GrenadeCount < 0 ? 0 : (g_resp.GrenadeCount > MAX_GRENADES ? MAX_GRENADES : g_resp.GrenadeCount);
+    jfloatArray arr = env->NewFloatArray(n * 5);
+    if (n == 0) return arr;
+    float buf[MAX_GRENADES * 5];
+    for (int i = 0; i < n; i++) {
+        const GrenadeData& g = g_resp.Grenade[i];
+        buf[i * 5 + 0] = g.Screen.x;
+        buf[i * 5 + 1] = g.Screen.y;
+        buf[i * 5 + 2] = (float)g.OnScreen;
+        buf[i * 5 + 3] = g.ScreenRadius;
+        buf[i * 5 + 4] = g.Distance;
+    }
+    env->SetFloatArrayRegion(arr, 0, n * 5, buf);
+    return arr;
+}
 
 JNIEXPORT jint JNICALL
 Java_com_zero_esterfucks_OverlayService_getPlayerCount(JNIEnv*, jclass) {

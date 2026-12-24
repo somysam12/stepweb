@@ -121,13 +121,16 @@ public class OverlayService extends Service {
     public static native float[] getRootPos(int idx);
     public static native float[] getBones(int idx);
     public static native boolean hasBones(int idx);
+    public static native float[] getVehicleInfo();
+    public static native String[] getVehicleNames();
+    public static native float[] getGrenadeInfo();
 
     // Prefs
     private SharedPreferences sp() {
         return getSharedPreferences("espValue", Context.MODE_PRIVATE);
     }
     private static final java.util.Set<String> ESP_DEFAULT_ON =
-        new java.util.HashSet<>(java.util.Arrays.asList("isBox", "ishealth", "isName", "ishead"));
+        new java.util.HashSet<>(java.util.Arrays.asList("isBox", "ishealth", "isName", "ishead", "isvehicle", "isgrenade"));
     private boolean cfg(String k)           { return sp().getBoolean(k, ESP_DEFAULT_ON.contains(k)); }
     private void    cfg(String k, boolean v){ sp().edit().putBoolean(k,v).apply(); }
     private int     cfgI(String k, int d)    { return sp().getInt(k, d); }
@@ -138,6 +141,9 @@ public class OverlayService extends Service {
         // Visual flags, set from the menu and restored from prefs on startup
         boolean showLine, showBox, showSkel, showDist, showHealth, showName;
         boolean showHeadDot, showAlert, showCounter;
+        boolean showVehicle, showGrenade;
+        private final Paint pGrenFill   = mk(Color.argb(60, 255, 70, 50), 0f, true);
+        private final Paint pGrenStroke = mk(Color.rgb(255, 70, 50), 2f, false);
         // Aim FOV circle (screen centre, radius = aim range in px)
         volatile boolean aimOn, showFov;
         volatile float   fovR = 300f;
@@ -286,6 +292,8 @@ public class OverlayService extends Service {
                 if (!drawErrLogged) { drawErrLogged = true; EsterLog.err("onDraw", ex); }
             }
 
+            try { drawVehiclesAndGrenades(c, density); }
+            catch (RuntimeException ex) { if (!drawErrLogged) { drawErrLogged = true; EsterLog.err("vehGren", ex); } }
             if (aimOn && showFov && fovR > 0f)
                 c.drawCircle(sw / 2f, sh / 2f, fovR, pFov);
             if (showAlert)
@@ -293,6 +301,35 @@ public class OverlayService extends Service {
             if (showCounter)
                 drawCounter(c, enemies, bots, density, pillCy, pillH, true);
             postInvalidateDelayed(16);
+        }
+
+        // Vehicle name + distance, and grenade blast circle with warning text (removed when the grenade is gone)
+        private void drawVehiclesAndGrenades(Canvas c, float density) {
+            if (showVehicle) {
+                float[] vi = getVehicleInfo();
+                String[] vn = getVehicleNames();
+                if (vi != null && vn != null) {
+                    pText.setColor(Color.rgb(120, 220, 255));
+                    for (int i = 0; i < vn.length && i * 4 + 3 < vi.length; i++) {
+                        if (vi[i * 4 + 2] < 0.5f) continue;
+                        c.drawText(String.format("%s  %.0f m", vn[i], vi[i * 4 + 3]), vi[i * 4], vi[i * 4 + 1], pText);
+                    }
+                }
+            }
+            if (showGrenade) {
+                float[] gi = getGrenadeInfo();
+                if (gi != null) {
+                    pText.setColor(Color.rgb(255, 90, 70));
+                    for (int i = 0; i + 4 < gi.length; i += 5) {
+                        if (gi[i + 2] < 0.5f) continue;
+                        float x = gi[i], y = gi[i + 1], r = gi[i + 3];
+                        if (r > 1f) { c.drawCircle(x, y, r, pGrenFill); c.drawCircle(x, y, r, pGrenStroke); }
+                        c.drawText(String.format("GRENADE  %.0f m", gi[i + 4]), x,
+                                   y - Math.max(r, 10f * density) - 6f * density, pText);
+                    }
+                }
+                pText.setColor(Color.WHITE);
+            }
         }
 
         // Arrow on a rectangle inset from the screen edges, pointing toward the enemy's direction
@@ -523,6 +560,8 @@ public class OverlayService extends Service {
         espView.showHeadDot = cfg("ishead");
         espView.showAlert   = cfg("isalert");
         espView.showCounter = cfg("iscounter");
+        espView.showVehicle = cfg("isvehicle");
+        espView.showGrenade = cfg("isgrenade");
         EsterLog.log("ESPView flags restored: line=" + espView.showLine
                   + " box=" + espView.showBox
                   + " skel=" + espView.showSkel
@@ -731,6 +770,9 @@ public class OverlayService extends Service {
         addToggle(esp, "Name tag",   null, "isName",     ESP_DEFAULT_ON.contains("isName"),     on -> visual(7, on));
         addToggle(esp, "Health bar", null, "ishealth",   ESP_DEFAULT_ON.contains("ishealth"),   on -> visual(6, on));
         addToggle(esp, "Distance",   null, "isdistance", ESP_DEFAULT_ON.contains("isdistance"), on -> visual(5, on));
+        LinearLayout vg = card(page, "VEHICLE & GRENADE");
+        addToggle(vg, "Vehicle name & location", "Name and distance of vehicles", "isvehicle", ESP_DEFAULT_ON.contains("isvehicle"), on -> visual(12, on));
+        addToggle(vg, "Grenade warning", "Blast circle, removed after the blast", "isgrenade", ESP_DEFAULT_ON.contains("isgrenade"), on -> visual(11, on));
 
         return page;
     }
@@ -759,8 +801,6 @@ public class OverlayService extends Service {
         LinearLayout opt = card(page, "OPTIONS");
         addToggle(opt, "Ignore bots", "Aim only at real players", "aim_nobot", false,
                   on -> SettingAim(3, on));
-        addToggle(opt, "Only while firing", "Aims only while the fire button is held",
-                  "aim_touch", true, on -> SettingAim(2, on));
         addToggle(opt, "Show FOV circle", null, "aim_fov", true, on -> {
             if (espView != null) espView.showFov = on;
         });
@@ -794,6 +834,8 @@ public class OverlayService extends Service {
             case 7:  espView.showName    = on; break;
             case 8:  espView.showHeadDot = on; break;
             case 9:  espView.showAlert   = on; break;
+            case 11: espView.showGrenade = on; break;
+            case 12: espView.showVehicle = on; break;
             case 20: espView.showCounter = on; break;
         }
     }

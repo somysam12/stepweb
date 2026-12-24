@@ -155,6 +155,41 @@ static struct Vec2 GetBonePosGRSO(uintptr_t pBase, int boneIdx, CameraView& cv) 
     return World2ScreenMain(cv, mat2Cord(oMatrix, baseMatrix));
 }
 
+// Vehicle / grenade ESP helpers.
+// Class-name matching and the RelativeLocation offset are not verified on the device yet.
+static const uintptr_t kRelLocOff   = 0x1E4;   // USceneComponent::RelativeLocation (reference SDK)
+static const float     kBlastRadiusCm = 500.f;  // placeholder impact radius: 5 m
+
+static const char* vehicleLabel(const char* n) {
+    if (strstr(n, "Controller") || strstr(n, "AIC")) return nullptr;
+    static const struct { const char* key; const char* label; } kVeh[] = {
+        {"Dacia", "Dacia"}, {"UAZ", "UAZ"}, {"Buggy", "Buggy"}, {"Motorbike", "Motorbike"},
+        {"Mirado", "Mirado"}, {"PickUp", "Pickup"}, {"Rony", "Rony"}, {"Aquarail", "Aquarail"},
+        {"PG117", "PG117"}, {"Scooter", "Scooter"}, {"MiniBus", "Mini Bus"}, {"TukTuk", "TukTuk"},
+        {"Vehicle", "Vehicle"},
+    };
+    for (const auto& v : kVeh) if (strstr(n, v.key)) return v.label;
+    return nullptr;
+}
+
+static bool isGrenadeName(const char* n) {
+    return strstr(n, "Grenade") && !strstr(n, "Predict") && !strstr(n, "Mark");
+}
+
+static bool readActorLocation(uintptr_t actor, Vec3& out) {
+    uintptr_t root = getA(actor + OffsetsAll64::RootComponent);
+    if (!isValid64(root)) return false;
+    out = Read<Vec3>(root + kRelLocOff);
+    return fabsf(out.X) < 1e7f && fabsf(out.Y) < 1e7f && fabsf(out.Z) < 1e7f;
+}
+
+static void projectToScreen(const CameraView& cv, Vec3 loc, float W, float H, Vec2& sc, int& on) {
+    float r, u, f;
+    viewSpace(cv, loc, r, u, f);
+    sc = World2ScreenMain(cv, loc);
+    on = (f > 0.f && sc.X >= 0.f && sc.X <= W && sc.Y >= 0.f && sc.Y <= H) ? 1 : 0;
+}
+
 static Vec3 GetBoneFromIdxGRSO(uintptr_t actor, int idx) {
     uintptr_t boneAddr = getA(actor + OffsetsAll64::Mesh);
     struct D3DMatrix baseMatrix = getOMatrix(boneAddr + OffsetsAll64::FixAttachInfoList + 0x10);
@@ -450,6 +485,41 @@ static void* grsoThreadFunc(void*) {
             getGNameRes(gname, pBase, name);
             if (strlen(name) < 5) continue;
 
+            if (request.otherFeature.ShowVehicle) {
+                const char* vlabel = vehicleLabel(name);
+                if (vlabel && resp.VehicleCount < maxvehicleCount) {
+                    Vec3 loc;
+                    if (readActorLocation(pBase, loc)) {
+                        VehicleData& v = resp.Vehicles[resp.VehicleCount++];
+                        strncpy(v.VehicleName, vlabel, sizeof(v.VehicleName) - 1);
+                        v.Location = loc;
+                        v.Distance = sqrtf((loc.X - MyPos.X) * (loc.X - MyPos.X) +
+                                           (loc.Y - MyPos.Y) * (loc.Y - MyPos.Y) +
+                                           (loc.Z - MyPos.Z) * (loc.Z - MyPos.Z)) / 100.f;
+                        projectToScreen(cameraView, loc, (float)width, (float)height, v.Screen, v.OnScreen);
+                    }
+                }
+            }
+
+            if (request.otherFeature.ShowGrenade && isGrenadeName(name) && resp.GrenadeCount < maxgrenadeCount) {
+                Vec3 loc;
+                if (readActorLocation(pBase, loc)) {
+                    GrenadeData& g = resp.Grenade[resp.GrenadeCount++];
+                    g.type = 0;
+                    g.Location = loc;
+                    g.Distance = sqrtf((loc.X - MyPos.X) * (loc.X - MyPos.X) +
+                                       (loc.Y - MyPos.Y) * (loc.Y - MyPos.Y) +
+                                       (loc.Z - MyPos.Z) * (loc.Z - MyPos.Z)) / 100.f;
+                    projectToScreen(cameraView, loc, (float)width, (float)height, g.Screen, g.OnScreen);
+                    if (g.OnScreen) {
+                        Vec3 edge = loc;
+                        edge.X += kBlastRadiusCm;
+                        Vec2 se = World2ScreenMain(cameraView, edge);
+                        g.ScreenRadius = hypotf(se.X - g.Screen.X, se.Y - g.Screen.Y);
+                    }
+                }
+            }
+
             if (strstr(name, "Lobby") || strstr(name, "Lobby_") || strstr(name, "_Lobby"))
                 resp.InLobby = true;
 
@@ -593,6 +663,15 @@ static void* grsoThreadFunc(void*) {
         g_aim.pawn.store(haveTgt ? bestPawn : 0);
 
         resp.Success = resp.PlayerCount > 0;
+        if (loopCount % 300 == 0 && (resp.VehicleCount || resp.GrenadeCount)) {
+            // Debug: which actor classes matched, to verify the name rules on device
+            for (int k = 0; k < resp.VehicleCount && k < 3; k++)
+                grso_log("veh[%d] %s dist=%.0f onScreen=%d", k, resp.Vehicles[k].VehicleName,
+                         resp.Vehicles[k].Distance, resp.Vehicles[k].OnScreen);
+            for (int k = 0; k < resp.GrenadeCount && k < 3; k++)
+                grso_log("grenade[%d] dist=%.0f onScreen=%d radiusPx=%.0f", k,
+                         resp.Grenade[k].Distance, resp.Grenade[k].OnScreen, resp.Grenade[k].ScreenRadius);
+        }
         if (!grso_send(&resp, sizeof(resp))) {
             grso_log("send failed — socket closed");
             break;
