@@ -567,7 +567,9 @@ public class OverlayService extends Service {
             PixelFormat.TRANSLUCENT);
         mainLp.gravity = Gravity.TOP | Gravity.START;
         mainLp.x = 10;
-        mainLp.y = 200;
+        int shortPxLp = Math.min(getResources().getDisplayMetrics().widthPixels,
+                                 getResources().getDisplayMetrics().heightPixels);
+        mainLp.y = Math.min(dp(200), shortPxLp / 4);
 
         FrameLayout container = new FrameLayout(this);
 
@@ -678,6 +680,11 @@ public class OverlayService extends Service {
         tabBar.setBackground(roundFill(C_PANEL, dp(12), 0));
         tabBar.setPadding(dp(3), dp(3), dp(3), dp(3));
 
+        // Game is landscape: the menu must fit the short side of the screen, the rest scrolls
+        android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
+        int shortPx = Math.min(dm.widthPixels, dm.heightPixels);
+        int pageH = Math.max(dp(150), Math.min(dp(380), shortPx - dp(170)));
+
         final ScrollView[] pages = new ScrollView[names.length];
         final TextView[]   tabs  = new TextView[names.length];
         FrameLayout body = new FrameLayout(this);
@@ -688,7 +695,7 @@ public class OverlayService extends Service {
             sv.addView(i == 0 ? buildVisualTab() : i == 1 ? buildAimTab() : buildMemoryTab());
             sv.setVisibility(i == 0 ? View.VISIBLE : View.GONE);
             body.addView(sv, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(380)));
+                ViewGroup.LayoutParams.MATCH_PARENT, pageH));
             pages[i] = sv;
 
             TextView t = text(names[i], 12, C_SUB, true);
@@ -720,6 +727,11 @@ public class OverlayService extends Service {
     private LinearLayout buildVisualTab() {
         LinearLayout page = pageLayout();
 
+        LinearLayout info = card(page, "RADAR & ALERTS");
+        addToggle(info, "Edge arrows", "Enemy red, bot white, off-screen",
+                  "isalert", ESP_DEFAULT_ON.contains("isalert"), on -> visual(9, on));
+        addToggle(info, "Enemy counter", "Top pill: enemies and bots in 300 m",
+                  "iscounter", ESP_DEFAULT_ON.contains("iscounter"), on -> visual(20, on));
         LinearLayout esp = card(page, "PLAYER ESP");
         addToggle(esp, "ESP line",   null, "isline",     ESP_DEFAULT_ON.contains("isline"),     on -> visual(2, on));
         addToggle(esp, "Box",        null, "isBox",      ESP_DEFAULT_ON.contains("isBox"),      on -> visual(3, on));
@@ -729,11 +741,6 @@ public class OverlayService extends Service {
         addToggle(esp, "Health bar", null, "ishealth",   ESP_DEFAULT_ON.contains("ishealth"),   on -> visual(6, on));
         addToggle(esp, "Distance",   null, "isdistance", ESP_DEFAULT_ON.contains("isdistance"), on -> visual(5, on));
 
-        LinearLayout info = card(page, "RADAR & ALERTS");
-        addToggle(info, "Edge arrows", "Enemy red, bot white, off-screen",
-                  "isalert", ESP_DEFAULT_ON.contains("isalert"), on -> visual(9, on));
-        addToggle(info, "Enemy counter", "Top pill: enemies and bots in 300 m",
-                  "iscounter", ESP_DEFAULT_ON.contains("iscounter"), on -> visual(20, on));
         return page;
     }
 
