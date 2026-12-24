@@ -481,6 +481,13 @@ public class OverlayService extends Service {
         }, "zk-watchdog").start();
     }
 
+    // Closing the app from recents ends the overlay (icon, menu and ESP are removed in onDestroy)
+    @Override public void onTaskRemoved(Intent rootIntent) {
+        ZKLog.log("onTaskRemoved() — stopping overlay");
+        stopSelf();
+        super.onTaskRemoved(rootIntent);
+    }
+
     @Override public void onDestroy() {
         ZKLog.log("onDestroy() — service being killed");
         watchdogRunning = false;

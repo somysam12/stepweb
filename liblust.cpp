@@ -402,7 +402,6 @@ static void* grsoThreadFunc(void*) {
                 if (!data->isBot && strlen(data->PlayerNameByte) < 4) continue;
                 if (data->PlayerNameByte[0] == '\0') strcpy(data->PlayerNameByte, "BOT");
 
-                data->HeadLocation  = World2Screen(cameraView, ObjPos);
                 {
                     float right, up, fwd;
                     viewSpace(cameraView, ObjPos, right, up, fwd);
@@ -411,13 +410,23 @@ static void* grsoThreadFunc(void*) {
                     data->ViewDir.X   = vlen > 0.f ? right / vlen : 0.f;
                     data->ViewDir.Y   = vlen > 0.f ? up / vlen    : 1.f;
                 }
-                data->RadarLocation = World2RadarRound(CameraCache, ObjPos,
-                    {(float)(width / 4), (float)(height / 4)}, request.radarSize);
                 data->Distance      = getDistance(MyPos, ObjPos);
-                data->StatusPlayer  = getI(pBase + OffsetsAll64::CurrentStates);
                 data->isKnocked     = (data->Health <= 0.f && data->Healthy > 0.f);
-                data->Bone          = GetPlayerBoneGRSO(pBase, cameraView, isTrain, isMetro);
-                data->Weapon        = GetPlayerWeaponGRSO(pBase);
+
+                // Off-screen players only need count + edge-arrow data (set above).
+                // Bones, weapon and radar are heavy memory reads, so they run on-screen only.
+                Vec2 headSc = World2ScreenMain(cameraView, ObjPos);
+                bool onScreen = data->ScreenDepth > 1.f &&
+                    headSc.X >= -50.f && headSc.X <= width + 100 &&
+                    headSc.Y >= -50.f && headSc.Y <= height + 50;
+                if (onScreen) {
+                    data->HeadLocation  = World2Screen(cameraView, ObjPos);
+                    data->RadarLocation = World2RadarRound(CameraCache, ObjPos,
+                        {(float)(width / 4), (float)(height / 4)}, request.radarSize);
+                    data->StatusPlayer  = getI(pBase + OffsetsAll64::CurrentStates);
+                    data->Bone          = GetPlayerBoneGRSO(pBase, cameraView, isTrain, isMetro);
+                    data->Weapon        = GetPlayerWeaponGRSO(pBase);
+                }
                 resp.PlayerCount++;
             }
         }
