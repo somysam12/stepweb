@@ -5,6 +5,7 @@
 #include <cstring>
 #include <cstdint>
 #include <cstdlib>
+#include <sys/socket.h>
 
 #include "includes/socket_server.h"
 #include "includes/zk_protocol.h"  // GlobalSock struct.h equivalent — same binary layout
@@ -25,6 +26,7 @@ static Request  g_req;
 static Response g_resp;
 static bool g_running = false;
 static pthread_t g_thread;
+static bool g_threadStarted = false;
 
 // ESP visual flags (SettingValue codes)
 static bool g_espLine       = false;
@@ -169,12 +171,18 @@ Java_com_zero_esterfucks_OverlayService_getReady(JNIEnv*, jclass, jint w, jint h
     g_screenH = h;
     if (g_running) return;
     g_running = true;
-    pthread_create(&g_thread, nullptr, socketThread, nullptr);
+    g_threadStarted = pthread_create(&g_thread, nullptr, socketThread, nullptr) == 0;
 }
 
 JNIEXPORT void JNICALL
 Java_com_zero_esterfucks_OverlayService_stopHack(JNIEnv*, jclass) {
     g_running = false;
+    if (g_threadStarted) {
+        if (server_sock_fd >= 0) shutdown(server_sock_fd, SHUT_RDWR);
+        if (client_conn_fd >= 0) shutdown(client_conn_fd, SHUT_RDWR);
+        pthread_join(g_thread, nullptr);
+        g_threadStarted = false;
+    }
     SockClose();
 }
 

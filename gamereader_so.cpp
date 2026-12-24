@@ -197,24 +197,14 @@ static PlayerWeapon GetPlayerWeaponGRSO(uintptr_t base) {
 
 // ── Main reader thread ────────────────────────────────────────────────────────
 
+static void grso_close() {
+    if (g_sock >= 0) { close(g_sock); g_sock = -1; }
+}
+
 static void* grsoThreadFunc(void*) {
-    grso_log("gamereader thread START  pid=%d", getpid());
-
-    // Connect to libhack.so server (up to 60 retries — game might start before service)
-    for (int r = 0; r < 60; r++) {
-        if (grso_connect()) { grso_log("connected on retry %d", r + 1); break; }
-        if (r % 5 == 0) grso_log("connect fail %d/60", r + 1);
-        sleep(1);
-    }
-    if (g_sock < 0) {
-        grso_log("FAIL: could not connect to \0XARG server — aborting");
-        return nullptr;
-    }
-
-    // We ARE the game process — set global pid for pvm()/vm_readv()
     pid = getpid();
+    grso_log("gamereader thread START  pid=%d", pid);
 
-    // Determine game type from filesDir file (host writes it before loading us)
     int gameType = 3; // default BGMI
     FILE* tf = fopen("/data/data/com.zero.esterfucks/files/gametype.bin", "rb");
     if (!tf) tf = fopen("/data/user/0/com.zero.esterfucks/files/gametype.bin", "rb");
@@ -223,52 +213,46 @@ static void* grsoThreadFunc(void*) {
         if (b >= 1 && b <= 3) gameType = b;
         fclose(tf);
     }
-    grso_log("gameType=%d  pid=%d", gameType, pid);
+    grso_log("gameType=%d", gameType);
 
     OffsetsAll64::GameType64(gameType);
     OffsetsGame::GameOffset(gameType);
     OffsetsAllBt64::GameType64(gameType);
     using namespace OffsetsAllBt64;
 
-    // Wait for libUE4.so to appear in our maps (up to 120s)
-    uintptr_t base = 0;
-    for (int w = 0; w < 120 && base == 0; w++) {
-        base = getBase();
-        if (base == 0) {
-            if (w % 10 == 0) grso_log("waiting for base... %d/120s", w + 1);
+    for (;;) {
+        for (int r = 0; !grso_connect(); r++) {
+            if (r % 30 == 0) grso_log("connect to \\0XARG failed (attempt %d), retrying", r + 1);
             sleep(1);
         }
-    }
-    if (base == 0) {
-        grso_log("FAIL: libUE4.so never appeared in maps — aborting");
-        close(g_sock); g_sock = -1;
-        return nullptr;
-    }
-    grso_log("base=0x%lx  GNames=0x%lx  GWorld=0x%lx",
-             (unsigned long)base,
-             (unsigned long)OffsetsGame::GNames,
-             (unsigned long)OffsetsGame::GWorld);
+        grso_log("connected to \\0XARG server");
 
-    // Exchange initial handshake with server:
-    // Server sends a Request with Mode=1 (init) first
-    Request request{};
-    if (!grso_recv(&request, sizeof(request))) {
-        grso_log("FAIL: did not receive init Request from server");
-        close(g_sock); g_sock = -1;
-        return nullptr;
-    }
-    grso_log("init Request received Mode=%d  screen=%dx%d",
-             request.Mode, request.ScreenWidth, request.ScreenHeight);
+        uintptr_t base = 0;
+        for (int w = 0; (base = getBase()) == 0; w++) {
+            if (w % 10 == 0) grso_log("waiting for libUE4.so in maps... %ds", w);
+            sleep(1);
+        }
+        grso_log("base=0x%lx  GNames=0x%lx  GWorld=0x%lx",
+                 (unsigned long)base,
+                 (unsigned long)OffsetsGame::GNames,
+                 (unsigned long)OffsetsGame::GWorld);
 
-    width  = request.ScreenWidth  ? request.ScreenWidth  : 1080;
-    height = request.ScreenHeight ? request.ScreenHeight : 2400;
+        Request request{};
+        if (!grso_recv(&request, sizeof(request))) {
+            grso_log("init Request not received, reconnecting");
+            grso_close();
+            continue;
+        }
+        grso_log("init Request received Mode=%d  screen=%dx%d",
+                 request.Mode, request.ScreenWidth, request.ScreenHeight);
+        width  = request.ScreenWidth  ? request.ScreenWidth  : 1080;
+        height = request.ScreenHeight ? request.ScreenHeight : 2400;
 
-    // Send an initial empty Response to ACK
-    Response emptyResp{};
-    grso_send(&emptyResp, sizeof(emptyResp));
+        Response emptyResp{};
+        grso_send(&emptyResp, sizeof(emptyResp));
 
-    grso_log("entering main loop...");
-    int loopCount = 0;
+        grso_log("entering main loop...");
+        int loopCount = 0;
 
     // Main loop: receive Request → build Response → send back
     while (grso_recv(&request, sizeof(request))) {
@@ -424,8 +408,10 @@ static void* grsoThreadFunc(void*) {
         }
     }
 
-    grso_log("main loop exited  loopCount=%d", loopCount);
-    if (g_sock >= 0) { close(g_sock); g_sock = -1; }
+        grso_log("main loop exited  loopCount=%d, reconnecting", loopCount);
+        grso_close();
+        sleep(1);
+    }
     return nullptr;
 }
 

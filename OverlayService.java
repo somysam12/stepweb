@@ -136,7 +136,9 @@ public class OverlayService extends Service {
     private SharedPreferences sp() {
         return getSharedPreferences("espValue", Context.MODE_PRIVATE);
     }
-    private boolean cfg(String k)           { return sp().getBoolean(k, false); }
+    private static final java.util.Set<String> ESP_DEFAULT_ON =
+        new java.util.HashSet<>(java.util.Arrays.asList("isBox", "ishealth", "isName", "ishead"));
+    private boolean cfg(String k)           { return sp().getBoolean(k, ESP_DEFAULT_ON.contains(k)); }
     private void    cfg(String k, boolean v){ sp().edit().putBoolean(k,v).apply(); }
     private int     cfgI(String k, int d)    { return sp().getInt(k, d); }
     private void    setCfgI(String k, int v){ sp().edit().putInt(k,v).apply(); }
@@ -269,7 +271,6 @@ public class OverlayService extends Service {
             getReady(dim[0], dim[1]);
             ZKLog.log("getReady() OK — socket server thread started");
         } catch (Exception e) { ZKLog.err("getReady", e); }
-        copyGamereaderLib();
         launchWatchdog();
         try {
             addESP(dim[0], dim[1]);
@@ -291,11 +292,16 @@ public class OverlayService extends Service {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             android.view.WindowMetrics wm2 = wm.getCurrentWindowMetrics();
             android.graphics.Rect bounds = wm2.getBounds();
-            return new int[]{ bounds.width(), bounds.height() };
+            return landscapeSize(bounds.width(), bounds.height());
         }
         Point size = new Point();
         wm.getDefaultDisplay().getRealSize(size);
-        return new int[]{ size.x, size.y };
+        return landscapeSize(size.x, size.y);
+    }
+
+    // BGMI renders landscape; the reader's projection must use the same orientation.
+    private static int[] landscapeSize(int a, int b) {
+        return new int[]{ Math.max(a, b), Math.min(a, b) };
     }
 
     private void startForegroundSelf() {
@@ -320,9 +326,6 @@ public class OverlayService extends Service {
     private volatile boolean watchdogRunning = false;
     private volatile boolean wasConnected    = false;
 
-    // Live game PID cached by the BProcessManagerService listener — set when game starts, cleared on death.
-    private volatile int mCachedGamePid = 0;
-
     // Set up the ProcessStartListener once so we know IMMEDIATELY when BGMI starts.
     private void registerBpmListener() {
         try {
@@ -331,226 +334,15 @@ public class OverlayService extends Service {
                     @Override
                     public void onProcessStart(String packageName, int pid, int bpid) {
                         ZKLog.log("BPM listener: pkg=" + packageName + " pid=" + pid + " bpid=" + bpid);
-                        String activePkg = getSharedPreferences("zk_pref", Context.MODE_PRIVATE)
-                                .getString("activePkg", "com.pubg.imobile");
-                        if (packageName.equals(activePkg) && pid > 0) {
-                            mCachedGamePid = pid;
-                            ZKLog.log("BPM listener: cached pid=" + pid + " for " + packageName);
-                        }
+
                     }
                     @Override
                     public void onProcessDied(String packageName) {
                         ZKLog.log("BPM listener: died pkg=" + packageName);
-                        mCachedGamePid = 0;
                     }
                 });
             ZKLog.log("registerBpmListener OK");
         } catch (Exception e) { ZKLog.err("registerBpmListener", e); }
-    }
-
-    // Find the game's PID by scanning /proc (works for MundoCore subprocesses too).
-    // Returns 0 if not found. Logs all candidates found so we can debug the real name.
-    private int findGamePid(String pkgName) {
-        // Method BPM-cache: instant if BPM listener already fired for this game
-        if (mCachedGamePid > 0 && new java.io.File("/proc/" + mCachedGamePid).exists()) {
-            ZKLog.log("findGamePid BPM-cache: pid=" + mCachedGamePid);
-            return mCachedGamePid;
-        } else if (mCachedGamePid > 0) {
-            ZKLog.log("findGamePid BPM-cache: pid=" + mCachedGamePid + " stale, clearing");
-            mCachedGamePid = 0;
-        }
-
-        // Method vproc: scan MundoCore's virtual /proc dir.
-        // createProc() writes virtual process name to getFilesDir()/proc/<bpid>/cmdline
-        // removeProc() deletes it on process death — perfectly tracks liveness.
-        try {
-            java.io.File procRoot = new java.io.File(getFilesDir(), "proc");
-            if (procRoot.isDirectory()) {
-                java.io.File[] bpidDirs = procRoot.listFiles();
-                if (bpidDirs != null) {
-                    for (java.io.File bpidDir : bpidDirs) {
-                        java.io.File cmdlineFile = new java.io.File(bpidDir, "cmdline");
-                        if (!cmdlineFile.exists()) continue;
-                        java.io.BufferedReader br = new java.io.BufferedReader(new java.io.FileReader(cmdlineFile));
-                        String virtualName = br.readLine(); br.close();
-                        if (virtualName == null) continue;
-                        virtualName = virtualName.trim();
-                        ZKLog.log("vproc: bpid=" + bpidDir.getName() + " virtualName=" + virtualName);
-                        if (virtualName.equals(pkgName)) {
-                            int bpid = Integer.parseInt(bpidDir.getName());
-                            String realProcName = getPackageName() + ":p" + bpid;
-                            ActivityManager am = (ActivityManager) getSystemService(ACTIVITY_SERVICE);
-                            if (am != null) {
-                                List<ActivityManager.RunningAppProcessInfo> procs = am.getRunningAppProcesses();
-                                if (procs != null) {
-                                    for (ActivityManager.RunningAppProcessInfo info : procs) {
-                                        if (info.processName.equals(realProcName)) {
-                                            ZKLog.log("vproc match: bpid=" + bpid + " realProc=" + realProcName + " pid=" + info.pid);
-                                            return info.pid;
-                                        }
-                                    }
-                                }
-                            }
-                            ZKLog.log("vproc: cmdline found bpid=" + bpid + " but " + realProcName + " not in AM yet");
-                        }
-                    }
-                }
-            } else {
-                ZKLog.log("vproc: procRoot not ready: " + procRoot.getAbsolutePath());
-            }
-        } catch (Exception e) { ZKLog.err("findGamePid_vproc", e); }
-
-        // Method 0a: Check the PID cached by ArkApplication's AppLifecycleCallback.
-        // The callback fires in the guest process and writes myPid() to a file.
-        try {
-            java.io.File pidFile = new java.io.File(getFilesDir(), "game_pid.txt");
-            if (pidFile.exists()) {
-                java.io.BufferedReader br = new java.io.BufferedReader(new java.io.FileReader(pidFile));
-                String[] parts = br.readLine().split(":", 2);
-                br.close();
-                if (parts.length == 2 && parts[0].equals(pkgName)) {
-                    int cachedPid = Integer.parseInt(parts[1].trim());
-                    if (cachedPid > 0 && new java.io.File("/proc/" + cachedPid).exists()) {
-                        ZKLog.log("findGamePid from pid-file: pkg=" + pkgName + " pid=" + cachedPid);
-                        return cachedPid;
-                    } else if (cachedPid > 0) {
-                        ZKLog.log("pid-file pid=" + cachedPid + " stale (not in /proc), ignoring");
-                    }
-                }
-            }
-        } catch (Exception ignored) {}
-
-        // Method 0b: Use MundoCore's own BProcessManagerService.
-        // CRITICAL: BProcessManagerService can hold STALE entries after game crashes.
-        // Always verify /proc/$pid exists before trusting the PID.
-        try {
-            com.mundo.core.system.BProcessManagerService bpm =
-                    com.mundo.core.system.BProcessManagerService.get();
-            java.util.List<com.mundo.core.system.ProcessRecord> recs =
-                    bpm.getPackageProcessAsUser(pkgName, 0);
-            if (recs != null && !recs.isEmpty()) {
-                for (com.mundo.core.system.ProcessRecord rec : recs) {
-                    if (rec.pid > 0) {
-                        boolean alive = new java.io.File("/proc/" + rec.pid).exists();
-                        ZKLog.log("BProcessManagerService: pkg=" + pkgName
-                                  + " proc=" + rec.processName + " pid=" + rec.pid
-                                  + " alive=" + alive);
-                        if (alive) return rec.pid;
-                    }
-                }
-                ZKLog.log("BProcessManagerService: all PIDs for " + pkgName + " are stale");
-            } else {
-                ZKLog.log("BProcessManagerService: " + pkgName + " not running yet");
-            }
-        } catch (Exception e) { ZKLog.err("findGamePid_bpm", e); }
-
-        // Method 1: ActivityManager — same-UID processes visible here (MundoCore runs game under our UID)
-        try {
-            ActivityManager am = (ActivityManager) getSystemService(ACTIVITY_SERVICE);
-            if (am != null) {
-                List<ActivityManager.RunningAppProcessInfo> procs = am.getRunningAppProcesses();
-                if (procs != null) {
-                    for (ActivityManager.RunningAppProcessInfo info : procs) {
-                        ZKLog.log("AM proc: " + info.processName + " pid=" + info.pid);
-                        if (info.processName.equals(pkgName) ||
-                            info.processName.startsWith(pkgName + ":")) {
-                            ZKLog.log("findGamePid via AM: " + info.processName + " -> pid=" + info.pid);
-                            return info.pid;
-                        }
-                    }
-                }
-            }
-        } catch (Exception e) { ZKLog.err("findGamePid_AM", e); }
-
-        // Method 2: /proc scan — per-file try-catch so one denied file doesn't abort the scan
-        try {
-            File proc = new File("/proc");
-            File[] entries = proc.listFiles();
-            if (entries != null) {
-                for (File f : entries) {
-                    String name = f.getName();
-                    if (!name.matches("\\d+")) continue;
-                    try {
-                        File cmdlineFile = new File(f, "cmdline");
-                        if (!cmdlineFile.exists()) continue;
-                        char[] buf = new char[256];
-                        FileReader fr = new FileReader(cmdlineFile);
-                        int len = fr.read(buf); fr.close();
-                        if (len <= 0) continue;
-                        String cmdline = new String(buf, 0, len).split("\0")[0].trim();
-                        if (!cmdline.isEmpty())
-                            ZKLog.log("/proc scan: " + name + " -> " + cmdline);
-                        if (cmdline.contains(pkgName)) {
-                            int foundPid = Integer.parseInt(name);
-                            ZKLog.log("findGamePid via /proc: " + cmdline + " -> pid=" + foundPid);
-                            return foundPid;
-                        }
-                    } catch (Exception ignored) {}
-                }
-            }
-        } catch (Exception e) { ZKLog.err("findGamePid_proc", e); }
-
-        // Method 3: MundoCore BlackBox runs game as host:pN subprocess — NEVER as the game's
-        // own package name. Identify it by checking maps for libUE4.so (BGMI engine lib).
-        ZKLog.log("pkg name scan failed — trying libUE4.so map scan (MundoCore mode) ...");
-        try {
-            ActivityManager am = (ActivityManager) getSystemService(ACTIVITY_SERVICE);
-            if (am != null) {
-                List<ActivityManager.RunningAppProcessInfo> procs = am.getRunningAppProcesses();
-                if (procs != null) {
-                    for (ActivityManager.RunningAppProcessInfo info : procs) {
-                        if (hasGameLib(info.pid)) {
-                            ZKLog.log("findGamePid by libUE4: " + info.processName + " pid=" + info.pid);
-                            return info.pid;
-                        }
-                    }
-                }
-            }
-        } catch (Exception e) { ZKLog.err("findGamePid_lib", e); }
-
-        ZKLog.log("findGamePid: ALL methods failed for " + pkgName);
-        return 0;
-    }
-
-    // Returns true if /proc/pid/maps contains libUE4.so (BGMI's Unreal Engine library)
-    private boolean hasGameLib(int pid) {
-        try {
-            java.io.BufferedReader br = new java.io.BufferedReader(
-                    new java.io.FileReader("/proc/" + pid + "/maps"));
-            String line;
-            while ((line = br.readLine()) != null) {
-                if (line.contains("libUE4.so")) { br.close(); return true; }
-            }
-            br.close();
-        } catch (Exception ignored) {}
-        return false;
-    }
-
-    private void copyGamereaderLib() {
-        try {
-            String srcPath = getApplicationInfo().nativeLibraryDir + "/libgamereader.so";
-            File src = new File(srcPath);
-            File dst = new File(getFilesDir(), "libgamereader.so");
-            if (!src.exists()) {
-                ZKLog.log("copyGamereaderLib: src not found at " + srcPath);
-                return;
-            }
-            if (dst.exists() && dst.length() == src.length()) {
-                ZKLog.log("copyGamereaderLib: already up-to-date at " + dst);
-                return;
-            }
-            java.io.FileInputStream fis = new java.io.FileInputStream(src);
-            java.io.FileOutputStream fos = new java.io.FileOutputStream(dst);
-            byte[] buf = new byte[65536];
-            int n;
-            while ((n = fis.read(buf)) > 0) fos.write(buf, 0, n);
-            fis.close(); fos.close();
-            dst.setExecutable(true, false);
-            dst.setReadable(true, false);
-            ZKLog.log("copyGamereaderLib: copied " + dst.length() + " bytes → " + dst);
-        } catch (Exception e) {
-            ZKLog.err("copyGamereaderLib", e);
-        }
     }
 
     private void launchWatchdog() {

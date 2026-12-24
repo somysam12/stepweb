@@ -48,6 +48,8 @@ public class ArkApplication extends Application {
                 @Override
                 public void beforeApplicationOnCreate(String pkgName, String procName,
                                                       Application app, int userId) {
+                    if (!"com.pubg.imobile".equals(pkgName) && !"com.vng.pubgmobile".equals(pkgName))
+                        return;
                     int myPid = android.os.Process.myPid();
                     Log.d(TAG, "Guest beforeCreate: pkg=" + pkgName + " proc=" + procName
                                + " pid=" + myPid);
@@ -70,7 +72,7 @@ public class ArkApplication extends Application {
                     } catch (Exception ignored) {}
                     // Load the in-game reader into this process
                     try {
-                        File grLib = new File(base.getFilesDir(), "libgamereader.so");
+                        File grLib = new File(base.getApplicationInfo().nativeLibraryDir, "libgamereader.so");
                         if (grLib.exists()) {
                             System.load(grLib.getAbsolutePath());
                             Log.d(TAG, "libgamereader.so loaded in game process pid=" + myPid);
