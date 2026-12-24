@@ -115,7 +115,7 @@ static bool grso_recv(void* data, uint32_t expectedLen) {
     return grso_recv_raw(data, len);
 }
 
-// ── Helpers duplicated from Main64.cpp (avoid ODR with libhack.so) ───────────
+// ── Game memory helpers (self-contained; not shared with libhack.so) ─────────
 
 static struct Vec2 GetBonePosGRSO(uintptr_t pBase, int boneIdx, CameraView& cv) {
     uintptr_t boneAddr = getA(pBase + OffsetsAll64::Mesh);

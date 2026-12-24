@@ -1,21 +1,5 @@
 LOCAL_PATH:= $(call my-dir)
 
-# ── sock64: game-process client ELF (arm64 only) ─────────────────────────────
-ifeq ($(TARGET_ARCH),arm64)
-include $(CLEAR_VARS)
-LOCAL_MODULE    := sock64
-LOCAL_SRC_FILES := Main64.cpp
-LOCAL_C_INCLUDES+= $(LOCAL_PATH)
-LOCAL_CFLAGS    := -Wno-error=format-security -fvisibility=hidden -ffunction-sections -fdata-sections -w
-LOCAL_CFLAGS    += -fno-rtti -fno-exceptions -fpermissive
-LOCAL_CPPFLAGS  := -Wno-error=format-security -fvisibility=hidden -ffunction-sections -fdata-sections -w -std=c++17
-LOCAL_CPPFLAGS  += -Wno-error=c++11-narrowing -fms-extensions -fno-rtti -fno-exceptions -fpermissive
-LOCAL_LDFLAGS   += -Wl,--gc-sections,--strip-all -llog
-LOCAL_LDFLAGS   += -L$(SYSROOT)/usr/lib -lz -llog
-LOCAL_ARM_MODE  := arm
-include $(BUILD_EXECUTABLE)
-endif
-
 # ── libhack: socket server + JNI bridge for overlay ──────────────────────────
 include $(CLEAR_VARS)
 LOCAL_MODULE    := hack
@@ -60,9 +44,9 @@ LOCAL_C_INCLUDES += $(LOCAL_PATH)/includes
 LOCAL_C_INCLUDES += $(LOCAL_PATH)/includes/curl/curl-android-$(TARGET_ARCH_ABI)/include
 LOCAL_C_INCLUDES += $(LOCAL_PATH)/includes/curl/openssl-android-$(TARGET_ARCH_ABI)/include
 
-# Exclude sock64 and libhack sources from ZeroKill wildcard
+# Exclude libhack and gamereader sources from ZeroKill wildcard
 ALL_CPP := $(wildcard $(LOCAL_PATH)/*.cpp)
-CLIENT_SRC_FILES := $(filter-out $(LOCAL_PATH)/Main64.cpp $(LOCAL_PATH)/libhack.cpp $(LOCAL_PATH)/game_reader.cpp $(LOCAL_PATH)/gamereader_so.cpp, $(ALL_CPP))
+CLIENT_SRC_FILES := $(filter-out $(LOCAL_PATH)/libhack.cpp $(LOCAL_PATH)/gamereader_so.cpp, $(ALL_CPP))
 
 LOCAL_SRC_FILES := $(CLIENT_SRC_FILES:$(LOCAL_PATH)/%=%)
 

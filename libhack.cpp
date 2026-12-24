@@ -178,11 +178,6 @@ Java_com_zero_esterfucks_OverlayService_stopHack(JNIEnv*, jclass) {
     SockClose();
 }
 
-JNIEXPORT void JNICALL
-Java_com_zero_esterfucks_OverlayService_nativeSetGamePid(JNIEnv*, jclass, jint p, jint t) {
-    LOGI("nativeSetGamePid: pid=%d type=%d (gamereader.so handles reading in-process)", (int)p, (int)t);
-}
-
 // SettingValue: ESP visibility toggles
 // 1=open, 2=Line, 3=Box, 4=Skeleton, 5=Distance, 6=Health,
 // 7=Name, 8=Head, 9=Alert, 10=Weapon, 11=Grenade, 12=Vehicle,

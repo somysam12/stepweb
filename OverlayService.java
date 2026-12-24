@@ -94,9 +94,6 @@ public class OverlayService extends Service {
     // ── JNI ─────────────────────────────────────────────────────────────────
     public static native void getReady(int w, int h);
     public static native void stopHack();
-    // Passes the game PID directly to libhack.so so it can read memory from the main process
-    // (parent→child process_vm_readv is allowed; sibling sock64 is blocked by Yama ptrace scope).
-    public static native void nativeSetGamePid(int pid, int type);
     public static native void SettingValue(int code, boolean val);
     public static native void SettingMemory(int code, boolean val);
     public static native void SettingAim(int code, boolean val);
@@ -273,7 +270,7 @@ public class OverlayService extends Service {
             ZKLog.log("getReady() OK — socket server thread started");
         } catch (Exception e) { ZKLog.err("getReady", e); }
         copyGamereaderLib();
-        launchSock64();
+        launchWatchdog();
         try {
             addESP(dim[0], dim[1]);
             ZKLog.log("addESP OK");
@@ -339,10 +336,6 @@ public class OverlayService extends Service {
                         if (packageName.equals(activePkg) && pid > 0) {
                             mCachedGamePid = pid;
                             ZKLog.log("BPM listener: cached pid=" + pid + " for " + packageName);
-                            int t = "com.pubg.imobile".equals(activePkg) ? 3
-                                  : "com.vng.pubgmobile".equals(activePkg) ? 2 : 1;
-                            ZKLog.log("BPM listener: calling nativeSetGamePid pid=" + pid + " type=" + t);
-                            nativeSetGamePid(pid, t);
                         }
                     }
                     @Override
@@ -533,18 +526,6 @@ public class OverlayService extends Service {
         return false;
     }
 
-    private void runSock64Once(File dest, String arg) {
-        ZKLog.log("sock64 exec: path=" + dest.getAbsolutePath()
-                  + " exists=" + dest.exists() + " canExec=" + dest.canExecute()
-                  + " arg=" + arg);
-        try {
-            Process p = Runtime.getRuntime().exec(new String[]{dest.getAbsolutePath(), arg});
-            ZKLog.log("sock64 exec OK — " + p.toString());
-        } catch (Exception e) {
-            ZKLog.err("sock64_exec", e);
-        }
-    }
-
     private void copyGamereaderLib() {
         try {
             String srcPath = getApplicationInfo().nativeLibraryDir + "/libgamereader.so";
@@ -572,92 +553,21 @@ public class OverlayService extends Service {
         }
     }
 
-    private void launchSock64() {
+    private void launchWatchdog() {
         watchdogRunning = true;
         new Thread(() -> {
-            ZKLog.log("launchSock64 thread started");
-            try {
-                // Execute from nativeLibraryDir — that mount allows execution (not noexec)
-                // libsock64exec.so is bundled in jniLibs/arm64-v8a/ and installed there by Android
-                String nativeDir = getApplicationInfo().nativeLibraryDir;
-                File dest = new File(nativeDir, "libsock64exec.so");
-                ZKLog.log("sock64 path=" + dest.getAbsolutePath()
-                          + " exists=" + dest.exists()
-                          + " canExec=" + dest.canExecute()
-                          + " size=" + dest.length());
-                if (!dest.exists()) {
-                    ZKLog.log("FATAL: libsock64exec.so not found in nativeLibraryDir — reinstall APK");
-                    return;
+            int logTick = 0;
+            while (watchdogRunning) {
+                try { Thread.sleep(1000); } catch (InterruptedException ignored) {}
+                boolean connected = isConnected();
+                if (connected && !wasConnected) ZKLog.log("SOCK CONNECTED! players=" + getPlayerCount());
+                if (!connected && wasConnected) ZKLog.log("SOCK DISCONNECTED");
+                wasConnected = connected;
+                if (++logTick >= 5) {
+                    ZKLog.log("watchdog connected=" + connected + " players=" + (connected ? getPlayerCount() : -1));
+                    logTick = 0;
                 }
-                String activePkg = getSharedPreferences("zk_pref", Context.MODE_PRIVATE)
-                        .getString("activePkg", "com.pubg.imobile");
-                ZKLog.log("sock64 activePkg=" + activePkg);
-
-                // Try to get the game's actual PID — pass as numeric arg so sock64
-                // skips the /proc scan entirely (handles MundoCore subprocess naming)
-                // Map package name to typeeee so sock64 uses correct offsets
-                // even when /proc/PID/cmdline isn't readable (MundoCore forks, not exec)
-                int typeHint = 1;
-                if ("com.pubg.imobile".equals(activePkg))   typeHint = 3;
-                else if ("com.vng.pubgmobile".equals(activePkg)) typeHint = 2;
-
-                int gamePid = findGamePid(activePkg);
-                // Start the direct reader in libhack.so (runs in main process = parent of :p0)
-                // process_vm_readv: parent→child is allowed; sibling sock64 is blocked by Yama scope 1
-                if (gamePid > 0) {
-                    ZKLog.log("nativeSetGamePid pid=" + gamePid + " type=" + typeHint + " → starting direct reader in main process");
-                    nativeSetGamePid(gamePid, typeHint);
-                } else {
-                    ZKLog.log("WARN: gamePid=0 — waiting for game to start before setting up reader");
-                }
-                // Also launch sock64 as a watchdog / fallback (keeps socket server alive for isConnected())
-                String sock64Arg = gamePid > 0 ? (gamePid + ":" + typeHint) : activePkg;
-                ZKLog.log("sock64 arg -> " + sock64Arg + (gamePid > 0 ? " (PID:type)" : " (pkg name)"));
-                runSock64Once(dest, sock64Arg);
-
-                // Watchdog: check every second, relaunch after 15s disconnected
-                int ticks = 0;
-                int logTick = 0;
-                while (watchdogRunning) {
-                    try { Thread.sleep(1000); } catch (InterruptedException ignored) {}
-                    boolean connected = isConnected();
-                    logTick++;
-                    if (logTick >= 5) {
-                        ZKLog.log("watchdog tick=" + ticks
-                                  + " connected=" + connected
-                                  + " players=" + (connected ? getPlayerCount() : -1));
-                        logTick = 0;
-                    }
-                    if (!connected) {
-                        if (wasConnected) {
-                            ZKLog.log("SOCK DISCONNECTED — was connected before");
-                            wasConnected = false;
-                        }
-                        ticks++;
-                        if (ticks >= 15) {
-                            // Re-query PID on every relaunch in case game just started
-                            gamePid = findGamePid(activePkg);
-                            if (gamePid > 0) {
-                                ZKLog.log("watchdog: nativeSetGamePid pid=" + gamePid + " type=" + typeHint);
-                                nativeSetGamePid(gamePid, typeHint);
-                            }
-                            sock64Arg = gamePid > 0 ? (gamePid + ":" + typeHint) : activePkg;
-                            ZKLog.log("watchdog: relaunching sock64 arg=" + sock64Arg);
-                            runSock64Once(dest, sock64Arg);
-                            ticks = 0;
-                        }
-                    } else {
-                        if (!wasConnected) {
-                            ZKLog.log("SOCK CONNECTED! players=" + getPlayerCount());
-                            wasConnected = true;
-                        }
-                        ticks = 0;
-                    }
-                }
-            } catch (Exception e) {
-                ZKLog.err("launchSock64", e);
             }
-            ZKLog.log("launchSock64 thread exit watchdogRunning=" + watchdogRunning);
         }, "zk-watchdog").start();
     }
 
