@@ -442,6 +442,47 @@ static bool applyAimRotation(uintptr_t pc, Vec3 cam, Vec3 tgt, float speedPct, f
     return true;
 }
 
+// Aim helpers. Offsets from the SDK: USceneComponent RelativeLocation 0x1E4 (= Position),
+// ComponentVelocity 0x2C0; UShootWeaponEntity BulletFireSpeed 0x570 (cm/s).
+static const uintptr_t kComponentVelocityOff = 0x2C0;
+static const uintptr_t kBulletFireSpeedOff   = 0x570;
+
+// A bone read that fails returns a point near the world origin. Aiming there is what looks like
+// the aim "repelling" away from the body, so such points are never used.
+static bool aimTargetSane(Vec3 tgt, uintptr_t pawn) {
+    if (!isValid64(pawn)) return false;
+    uintptr_t root = getA(pawn + OffsetsAll64::RootComponent);
+    if (!isValid64(root)) return false;
+    uintptr_t pos = root + OffsetsAll64::Position;
+    float rx = getF(pos), ry = getF(pos + 4), rz = getF(pos + 8);
+    if (!(tgt.X == tgt.X) || !(tgt.Y == tgt.Y) || !(tgt.Z == tgt.Z)) return false;
+    if (fabsf(tgt.X) + fabsf(tgt.Y) + fabsf(tgt.Z) < 1000.f) return false;   // near origin = bad read
+    float hx = tgt.X - rx, hy = tgt.Y - ry, hz = tgt.Z - rz;
+    if (sqrtf(hx * hx + hy * hy) > 200.f) return false;                    // bone must be on this body
+    return fabsf(hz) <= 250.f;
+}
+
+// Weapon BulletFireSpeed of the local pawn (cm/s), 0 when unreadable.
+static float bulletSpeedOf(uintptr_t self) {
+    if (!isValid64(self)) return 0.f;
+    uintptr_t wm = getA(self + OffsetsAll64::WeaponManagerComponent);
+    if (!isValid64(wm)) return 0.f;
+    uintptr_t w = getA(wm + OffsetsAll64::CurrentWeaponReplicated);
+    if (!isValid64(w)) return 0.f;
+    return getF(w + kBulletFireSpeedOff);
+}
+
+// Target root velocity (cm/s). Zero when unreadable or implausible.
+static Vec3 targetVelocity(uintptr_t pawn) {
+    uintptr_t root = getA(pawn + OffsetsAll64::RootComponent);
+    if (!isValid64(root)) return Vec3(0, 0, 0);
+    Vec3 v(getF(root + kComponentVelocityOff), getF(root + kComponentVelocityOff + 4),
+           getF(root + kComponentVelocityOff + 8));
+    float m = sqrtf(v.X * v.X + v.Y * v.Y + v.Z * v.Z);
+    if (!(m == m) || m > 2000.f) return Vec3(0, 0, 0);
+    return v;
+}
+
 // Aim state handed from the socket loop (target selection, ~frame rate) to the aim thread.
 struct AimShared {
     std::atomic<bool>      enabled{false}, pour{false}, train{false}, metro{false};
@@ -472,8 +513,17 @@ static void* aimThreadFunc(void*) {
 
         CameraView cv = getCameraView(cm + OffsetsAll64::CameraCache + OffsetsAll64::POV);
         Vec3 tgt = aimTargetPos(pawn, g_aim.aimT.load(), g_aim.train.load(), g_aim.metro.load());
+        if (!aimTargetSane(tgt, pawn)) continue;             // bad bone read: hold the aim
         float md = getDistance(cv.Location, tgt);            // meters
         if (md > g_aim.maxDist.load()) continue;
+        // Lead a moving target: it keeps moving while the bullet flies (reference: velocity * time of flight)
+        float bulletSpeed = bulletSpeedOf(self);
+        Vec3 tv = targetVelocity(pawn);
+        float velMag = sqrtf(tv.X * tv.X + tv.Y * tv.Y + tv.Z * tv.Z);
+        if (bulletSpeed > 5000.f && bulletSpeed < 300000.f) {
+            float tof = (md * 100.f) / bulletSpeed;          // seconds
+            tgt.X += tv.X * tof; tgt.Y += tv.Y * tof; tgt.Z += tv.Z * tof;
+        }
         if (ads) tgt.Z -= md * 1.3f;                         // drop compensation when scoped (reference)
 
         float r, u, f;
@@ -486,6 +536,10 @@ static void* aimThreadFunc(void*) {
         float cP, cY, wP, wY;
         bool ok = applyAimRotation(pc, cv.Location, tgt, g_aim.speed.load(), g_aim.smooth.load(),
                                    cP, cY, wP, wY);
+        float errY = wrap180(wY - cY), errP = wP - cP;
+        if ((tick % 60) == 0 && (fabsf(errY) > 8.f || fabsf(errP) > 8.f))
+            grso_log("AIM err dYaw=%.1f dPitch=%.1f md=%.0f bulletSpeed=%.0f velMag=%.0f",
+                     errY, errP, md, bulletSpeed, velMag);
         if ((tick++ % 300) == 0)
             grso_log("AIM ok=%d cr=(%.2f,%.2f) pov=(%.2f,%.2f) want=(%.2f,%.2f) firing=%d ads=%d md=%.1f",
                      (int)ok, cP, cY, cv.Rotation.Pitch, cv.Rotation.Yaw, wP, wY,
@@ -676,6 +730,31 @@ static void probeGUObjectArray(uintptr_t libBase, uintptr_t gname) {
 // Aim target kept between frames (sticky lock); 0 = none
 static uintptr_t g_lockedPawn = 0;
 
+// Colour line of sight per on-screen player. Cached 400 ms, a change needs two equal samples,
+// and at most 4 engine calls per reader frame. Unknown counts as out of cover.
+struct LosCache { uintptr_t key; int state; int pend; int64_t t; };   // state: 1 clear, 0 blocked, -1 unknown
+static LosCache g_los[64];
+static int g_losCallsThisFrame = 0;
+static bool losOutOfCover(uintptr_t pc, uintptr_t pBase, float distM) {
+    if (!g_losReady || distM > 250.f) return true;
+    LosCache* e = nullptr;
+    for (auto& c : g_los) if (c.key == pBase) { e = &c; break; }
+    if (!e) {
+        e = &g_los[0];
+        for (auto& c : g_los) if (c.t < e->t) e = &c;     // reuse the oldest slot
+        e->key = pBase; e->state = -1; e->pend = 0; e->t = 0;
+    }
+    int64_t now = monoMs();
+    if (now - e->t >= 400 && g_losCallsThisFrame < 4) {
+        g_losCallsThisFrame++;
+        int raw = losVisible(pc, pBase) ? 1 : 0;
+        e->t = now;
+        if (e->state == -1 || raw == e->state) { e->state = raw; e->pend = 0; }
+        else if (++e->pend >= 2) { e->state = raw; e->pend = 0; }
+    }
+    return e->state != 0;
+}
+
 // Main reader thread
 
 static void grso_close() {
@@ -794,6 +873,7 @@ static void* grsoThreadFunc(void*) {
         float bestScr = 1e9f;
         Vec3 bestTgt(0.f, 0.f, 0.f);
         bool haveTgt = false;
+        g_losCallsThisFrame = 0;
         uintptr_t bestPawn = 0;
         char bestName[100] = "";
         bool bestTrain = false, bestMetro = false;
@@ -975,6 +1055,7 @@ static void* grsoThreadFunc(void*) {
                 };
                 bool onScreen = data->ScreenDepth > 1.f && (inView(headSc) || inView(pelvisSc));
                 if (onScreen) {
+                    data->isVisible     = losOutOfCover(playerController, pBase, data->Distance);  // true = out of cover
                     data->HeadLocation  = World2Screen(cameraView, ObjPos);
                     data->RadarLocation = World2RadarRound(CameraCache, ObjPos,
                         {(float)(width / 4), (float)(height / 4)}, request.radarSize);
@@ -991,6 +1072,7 @@ static void* grsoThreadFunc(void*) {
                         if (!losWarned) { losWarned = true; grso_log("aim idle: line-of-sight not validated by the probe"); }
                     }
                     Vec3 tgt = aimTargetPos(pBase, request.options.aimT, isTrain, isMetro);
+                    bool saneT = aimTargetSane(tgt, pBase);
                     float md = getDistance(MyPos, tgt);
                     if (selfADS) tgt.Z -= md * 1.3f;   // drop compensation when scoped (reference)
                     float r, u, f;
@@ -1004,7 +1086,7 @@ static void* grsoThreadFunc(void*) {
                             // Sticky lock: keep the current target while it stays valid
                             float score = scr - (pBase == g_lockedPawn ? 1e6f : 0.f);
                             // Only players with a clear line from the camera (out of cover) can be targeted
-                            if (score < bestScr && losVisible(playerController, pBase)) {
+                            if (saneT && score < bestScr && losVisible(playerController, pBase)) {
                                 bestScr = score; bestTgt = tgt; haveTgt = true;
                                 bestPawn = pBase; bestTrain = isTrain; bestMetro = isMetro;
                                 memcpy(bestName, data->PlayerNameByte, sizeof(bestName));
@@ -1035,10 +1117,18 @@ static void* grsoThreadFunc(void*) {
         g_aim.pc.store(playerController);
         g_aim.camMgr.store(CameraManager);
         g_aim.self.store(LocalPlayer);
-        g_aim.pawn.store(haveTgt ? bestPawn : 0);
+        static int64_t lockLostAt = 0;
+        uintptr_t aimPawn = haveTgt ? bestPawn : 0;
+        if (haveTgt) lockLostAt = 0;
+        else if (g_lockedPawn) {
+            if (!lockLostAt) lockLostAt = monoMs();
+            if (monoMs() - lockLostAt <= 250) aimPawn = g_lockedPawn;
+            else lockLostAt = 0;
+        }
+        g_aim.pawn.store(aimPawn);
         if (haveTgt && loopCount % 300 == 0)
             grso_log("AIM tgt=%s los=1 md=%.0f", bestName, getDistance(MyPos, bestTgt));
-        g_lockedPawn = haveTgt ? bestPawn : 0;
+        g_lockedPawn = aimPawn;
 
         resp.Success = resp.PlayerCount > 0;
         if (loopCount % 300 == 0 && (resp.VehicleCount || resp.GrenadeCount)) {

@@ -297,8 +297,9 @@ public class OverlayService extends Service {
         }
 
         // Enemy green, bot white. No cover colouring: the game gives no reliable cover signal.
+        // Line: enemy red; bot white out of cover, black in cover (visible = out of cover)
         private static int lineColor(boolean bot, boolean visible) {
-            return bot ? COL_BOT_VIS : COL_ENEMY_VIS;
+            return bot ? (visible ? COL_BOT_VIS : COL_BOT_HID) : COL_ENEMY_HID;
         }
 
         @Override protected void onDraw(Canvas c) {
@@ -369,8 +370,8 @@ public class OverlayService extends Service {
                     float[] b = getBones(i);
                     if (b != null && b.length == 34) drawSkel(c, b, col);
                 }
-                // Enemy green, bot white; translucent fill of the same colour
-                int boxCol = bot ? Color.WHITE : Color.GREEN;
+                // Box: green out of cover, red in cover (enemy and bot alike); translucent fill
+                int boxCol = vis ? Color.GREEN : Color.RED;
                 pBox.setColor(boxCol);
                 pBoxFill.setColor(Color.argb(55, Color.red(boxCol), Color.green(boxCol), Color.blue(boxCol)));
                 if (showBox) {
@@ -378,8 +379,10 @@ public class OverlayService extends Service {
                     c.drawRect(boxL, boxT, boxR, boxB, pBox);
                 }
                 if (showHeadDot) {
-                    pHeadDot.setStrokeWidth(1.5f * density);
-                    c.drawCircle(hx, hy, 4f * density, pHeadDot);
+                    // Ring shrinks with distance: about 4 dp close up, 1.2 dp at range
+                    float rDp = Math.max(1.2f, Math.min(4f, 60f / Math.max(dist, 1f)));
+                    pHeadDot.setStrokeWidth(Math.max(0.8f, rDp * 0.4f) * density);
+                    c.drawCircle(hx, hy, rDp * density, pHeadDot);
                 }
 
                 // Labels scale with the body size so they stay attached to the head at any distance
