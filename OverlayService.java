@@ -13,6 +13,7 @@ import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.PixelFormat;
 import android.graphics.Typeface;
+import androidx.core.content.res.ResourcesCompat;
 import android.graphics.Point;
 import android.os.Build;
 import android.os.IBinder;
@@ -121,6 +122,7 @@ public class OverlayService extends Service {
     public static native float[] getRootPos(int idx);
     public static native float[] getBones(int idx);
     public static native boolean hasBones(int idx);
+    public static native int     getPlayerWeaponId(int idx);
     public static native float[] getVehicleInfo();
     public static native String[] getVehicleNames();
     public static native float[] getGrenadeInfo();
@@ -130,16 +132,32 @@ public class OverlayService extends Service {
         return getSharedPreferences("espValue", Context.MODE_PRIVATE);
     }
     private static final java.util.Set<String> ESP_DEFAULT_ON =
-        new java.util.HashSet<>(java.util.Arrays.asList("isBox", "ishealth", "isName", "ishead", "isvehicle", "isgrenade"));
+        new java.util.HashSet<>(java.util.Arrays.asList("isBox", "ishealth", "isName", "ishead", "isvehicle", "isgrenade", "isweapon"));
     private boolean cfg(String k)           { return sp().getBoolean(k, ESP_DEFAULT_ON.contains(k)); }
     private void    cfg(String k, boolean v){ sp().edit().putBoolean(k,v).apply(); }
     private int     cfgI(String k, int d)    { return sp().getInt(k, d); }
     private void    setCfgI(String k, int v){ sp().edit().putInt(k,v).apply(); }
 
     // ESP canvas
+    private static Typeface FONT;
+
+    // EsterFont medium for every text draw (Canvas and menu)
+    static Typeface font(Context c) {
+        if (FONT == null) {
+            try {
+                FONT = ResourcesCompat.getFont(c.getApplicationContext(), R.font.esterfont_medium);
+            } catch (Exception e) {
+                FONT = null;
+            }
+            if (FONT == null) FONT = Typeface.DEFAULT;
+        }
+        return FONT;
+    }
+
     private static class ESPView extends View {
         // Visual flags, set from the menu and restored from prefs on startup
-        boolean showLine, showBox, showSkel, showDist, showHealth, showName;
+        boolean showLine, showBox, showSkel, showDist, showHealth, showName, showWeapon;
+        static volatile float aimDistM = 200f;   // aim max distance (m), distance text turns red beyond it
         boolean showHeadDot, showAlert, showCounter;
         boolean showVehicle, showGrenade;
         private final Paint pGrenFill   = mk(Color.argb(60, 255, 70, 50), 0f, true);
@@ -169,14 +187,15 @@ public class OverlayService extends Service {
 
         private final Paint pStroke  = mk(Color.WHITE, 2f,   false);
         private final Paint pSkel    = mk(Color.WHITE, 1.5f, false);
-        private final Paint pBox     = mk(Color.CYAN,  1.5f, false);
+        private final Paint pBox     = mk(Color.GREEN, 1.5f, false);
+        private final Paint pBoxFill = mk(Color.GREEN, 0f,   true);
         private final Paint pHeadDot = mk(Color.YELLOW, 0f,  true);
         private final Paint pHpBg    = mk(Color.argb(150, 0, 0, 0), 0f, true);
         private final Paint pHpFill  = mk(Color.GREEN, 0f,   true);
         private final Paint pHpOut   = mk(Color.BLACK, 1.5f, false);
         private final Paint pText;
         private final Paint pArrow   = mk(Color.RED, 0f, true);
-        private final Paint pPill    = mk(Color.argb(170, 0, 0, 0), 0f, true);
+        private final Paint pPill    = mk(Color.argb(115, 255, 221, 0), 0f, true);   // transparent yellow
         private final Paint pCounter;
         private final Paint pSep;
         private final Paint pDot     = mk(Color.RED, 0f, true);
@@ -186,13 +205,14 @@ public class OverlayService extends Service {
             super(c);
             setBackgroundColor(Color.TRANSPARENT);
             pText = new Paint();
+            pText.setTypeface(font(c));
             pText.setColor(Color.WHITE);
             pText.setAntiAlias(true);
             pText.setTextAlign(Paint.Align.CENTER);
             pText.setShadowLayer(3, 0, 0, Color.BLACK);
             pCounter = new Paint(pText);
             pCounter.setTextAlign(Paint.Align.LEFT);
-            pCounter.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+            pCounter.setTypeface(font(getContext()));
             pSep = new Paint(pText);
             pSep.setTextAlign(Paint.Align.LEFT);
             pSep.setColor(Color.GRAY);
@@ -208,6 +228,21 @@ public class OverlayService extends Service {
         @Override protected void onSizeChanged(int w, int h, int ow, int oh) {
             super.onSizeChanged(w, h, ow, oh);
             setScreenSize(Math.max(w, h), Math.min(w, h));
+        }
+
+        // Weapon name from the player's weapon item ID (Zyrox Items table)
+        static String weaponName(int id) {
+            switch (id) {
+                case 101001: return "AKM";
+                case 101002: return "M16A4";
+                case 101003: return "SCAR-L";
+                case 101004: return "M416";
+                case 101005: return "Groza";
+                case 101006: return "AUG A3";
+                case 101007: return "QBZ";
+                case 101008: return "M762";
+                default:     return "";
+            }
         }
 
         private static int lineColor(boolean bot, boolean visible) {
@@ -278,16 +313,22 @@ public class OverlayService extends Service {
                     float[] b = getBones(i);
                     if (b != null && b.length == 34) drawSkel(c, b, col);
                 }
-                if (showBox)
+                // Green box while visible (out of cover), red while hidden (in cover); translucent fill of the same colour
+                int boxCol = vis ? Color.GREEN : Color.RED;
+                pBox.setColor(boxCol);
+                pBoxFill.setColor(Color.argb(55, Color.red(boxCol), Color.green(boxCol), Color.blue(boxCol)));
+                if (showBox) {
+                    c.drawRect(boxL, boxT, boxR, boxB, pBoxFill);
                     c.drawRect(boxL, boxT, boxR, boxB, pBox);
+                }
                 if (showHeadDot)
                     c.drawCircle(hx, hy, 3.5f * density, pHeadDot);
 
                 // Labels scale with the body size so they stay attached to the head at any distance
                 float ts = Math.max(9f * density, Math.min(18f * density, bh * 0.10f));
                 pText.setTextSize(ts);
-                float hpH = Math.max(3f * density, Math.min(6f * density, bh * 0.04f));
-                float hpW = Math.max(24f * density, Math.min(60f * density, bw * 1.1f));
+                float hpH = Math.max(5f * density, Math.min(9f * density, bh * 0.07f));
+                float hpW = Math.max(28f * density, Math.min(64f * density, bw * 1.1f));
                 float hpTop = hy - Math.max(bh * 0.08f, 3f * density) - hpH;
 
                 if (showHealth) {
@@ -297,12 +338,25 @@ public class OverlayService extends Service {
                     c.drawRect(hx - hpW / 2, hpTop, hx - hpW / 2 + hpW * hp / 100f, hpTop + hpH, pHpFill);
                     c.drawRect(hx - hpW / 2, hpTop, hx + hpW / 2, hpTop + hpH, pHpOut);
                 }
+                // Above the health bar: name (enemy green, bot white), then the weapon above the name
+                float nameY = hpTop - 3f * density;
                 if (showName) {
                     String label = (i + 1) + ": " + englishName(getPlayerName(i), bot);
-                    c.drawText(label, hx, hpTop - 3f * density, pText);
+                    pText.setColor(bot ? Color.WHITE : Color.GREEN);
+                    c.drawText(label, hx, nameY, pText);
                 }
-                if (showDist)
+                if (showWeapon) {
+                    String wn = weaponName(getPlayerWeaponId(i));
+                    if (!wn.isEmpty()) {
+                        pText.setColor(Color.rgb(255, 221, 0));
+                        c.drawText(wn, hx, nameY - ts - 2f * density, pText);
+                    }
+                }
+                if (showDist) {
+                    // Red when beyond the aimbot max distance, white inside it
+                    pText.setColor(dist > ESPView.aimDistM ? Color.RED : Color.WHITE);
                     c.drawText(String.format("%.0f M", dist), rx, bottom + Math.max(bh * 0.06f, 4f * density) + ts, pText);
+                }
             }
             } catch (RuntimeException ex) {
                 // One bad player must not stop the frame (and the counter) from drawing
@@ -425,7 +479,7 @@ public class OverlayService extends Service {
             pWarnText.setColor(Color.rgb(255, 90, 70));
             pWarnText.setAntiAlias(true);
             pWarnText.setTextAlign(Paint.Align.CENTER);
-            pWarnText.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+            pWarnText.setTypeface(font(getContext()));
             pWarnText.setTextSize(h * 0.55f);
             c.drawText(String.format("GRENADE  %.0f m", cur[4]), cx, warnTop + h * 0.72f, pWarnText);
         }
@@ -436,7 +490,7 @@ public class OverlayService extends Service {
             float ts = 12f * density;
             pExpiry.setColor(Color.rgb(0, 229, 255));
             pExpiry.setTextSize(ts);
-            pExpiry.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+            pExpiry.setTypeface(font(getContext()));
             pExpiry.setAntiAlias(true);
             pExpiry.setShadowLayer(3f, 0, 0, Color.BLACK);
             pExpiry.setTextAlign(Paint.Align.LEFT);
@@ -444,7 +498,7 @@ public class OverlayService extends Service {
 
             pWater.setColor(Color.rgb(255, 212, 0));
             pWater.setTextSize(ts);
-            pWater.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+            pWater.setTypeface(font(getContext()));
             pWater.setAntiAlias(true);
             pWater.setShadowLayer(3f, 0, 0, Color.BLACK);
             pWater.setTextAlign(Paint.Align.RIGHT);
@@ -702,6 +756,7 @@ public class OverlayService extends Service {
         espView.showDist    = cfg("isdistance");
         espView.showHealth  = cfg("ishealth");
         espView.showName    = cfg("isName");
+        espView.showWeapon  = cfg("isweapon");
         espView.showHeadDot = cfg("ishead");
         espView.showAlert   = cfg("isalert");
         espView.showCounter = cfg("iscounter");
@@ -914,6 +969,7 @@ public class OverlayService extends Service {
         addToggle(esp, "Head dot",   null, "ishead",     ESP_DEFAULT_ON.contains("ishead"),     on -> visual(8, on));
         addToggle(esp, "Name tag",   null, "isName",     ESP_DEFAULT_ON.contains("isName"),     on -> visual(7, on));
         addToggle(esp, "Health bar", null, "ishealth",   ESP_DEFAULT_ON.contains("ishealth"),   on -> visual(6, on));
+        addToggle(esp, "Weapon name", null, "isweapon", ESP_DEFAULT_ON.contains("isweapon"), on -> visual(21, on));
         addToggle(esp, "Distance",   null, "isdistance", ESP_DEFAULT_ON.contains("isdistance"), on -> visual(5, on));
         LinearLayout vg = card(page, "VEHICLE & GRENADE");
         addToggle(vg, "Vehicle name & location", "Name and distance of vehicles", "isvehicle", ESP_DEFAULT_ON.contains("isvehicle"), on -> visual(12, on));
@@ -937,7 +993,7 @@ public class OverlayService extends Service {
             if (espView != null) espView.fovR = v;
         });
         addSlider(main, "Max distance", "aim_dist", 10, 500, 200, 1f, "%.0f m", true,
-                  v -> distances((float) v));
+                  v -> { distances((float) v); ESPView.aimDistM = (float) v; });
         addSlider(main, "Smoothness", "aim_smooth", 1, 10, 4, 1f, "%.0f", true,
                   v -> Smoothness((float) v));
         addSlider(main, "Aim speed", "aim_speed", 10, 300, 100, 1f, "%.0f", true,
@@ -982,6 +1038,7 @@ public class OverlayService extends Service {
             case 11: espView.showGrenade = on; break;
             case 12: espView.showVehicle = on; break;
             case 20: espView.showCounter = on; break;
+            case 21: espView.showWeapon  = on; break;
         }
     }
 
@@ -1134,7 +1191,7 @@ public class OverlayService extends Service {
         t.setText(s);
         t.setTextSize(sizeSp);
         t.setTextColor(color);
-        if (bold) t.setTypeface(null, Typeface.BOLD);
+        t.setTypeface(font(this));
         return t;
     }
 

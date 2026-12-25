@@ -398,6 +398,12 @@ Java_com_zero_esterfucks_OverlayService_getBones(JNIEnv* env, jclass, jint idx) 
     return arr;
 }
 
+JNIEXPORT jint JNICALL
+Java_com_zero_esterfucks_OverlayService_getPlayerWeaponId(JNIEnv*, jclass, jint idx) {
+    if (idx < 0 || idx >= MAX_PLAYERS) return 0;
+    return g_resp.Players[idx].Weapon.isWeapon ? g_resp.Players[idx].Weapon.id : 0;
+}
+
 JNIEXPORT jboolean JNICALL
 Java_com_zero_esterfucks_OverlayService_hasBones(JNIEnv*, jclass, jint idx) {
     if (idx < 0 || idx >= MAX_PLAYERS) return false;
