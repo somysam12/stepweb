@@ -590,6 +590,33 @@ static PlayerWeapon GetPlayerWeaponGRSO(uintptr_t base) {
     return p;
 }
 
+// ---- Line of sight (occlusion) through the engine's Controller.LineOfSightTo ----
+// Zyrox calls it via UObject::ProcessEvent (vtable slot 76) with the UFunction found by name.
+// Enabled only when the probe below validates the array, the function and the ProcessEvent slot.
+static uintptr_t g_losFn = 0;          // UFunction* Engine.Controller.LineOfSightTo
+static bool      g_losReady = false;
+static const int kProcessEventIdx = 76;
+static const uintptr_t kUFnFlagsOff = 0x88;      // UFunction::FunctionFlags (first UFunction field)
+static const uintptr_t kUFnParmsSizeOff = 0x8C;  // UFunction::ParmsSize
+
+// True when the camera (controller view point) has a clear line to the actor, with alternate checks
+// (several points on the body), i.e. the player is not behind cover. ViewPoint zero = controller eyes.
+static bool losVisible(uintptr_t controller, uintptr_t actor) {
+    if (!g_losReady || !isValid64(controller) || !isValid64(actor)) return false;
+    uintptr_t pe = getA(getA(controller) + kProcessEventIdx * 8);
+    if (!isValid64(pe)) return false;
+    // AController_LineOfSightTo_Params: Other@0, ViewPoint@8 (12 bytes), bAlternateChecks@20, ReturnValue@21
+    uint8_t parms[64] = {0};
+    memcpy(parms, &actor, sizeof(actor));
+    parms[20] = 1;
+    uint32_t oldFlags = (uint32_t)getI(g_losFn + kUFnFlagsOff);
+    bool patched = !(oldFlags & 0x400);           // native flag, as Zyrox sets it for the call
+    if (patched) { uint32_t nf = oldFlags | 0x400; vm_writev(g_losFn + kUFnFlagsOff, &nf, sizeof(nf)); }
+    ((void (*)(uintptr_t, uintptr_t, void*))pe)(controller, g_losFn, parms);
+    if (patched) vm_writev(g_losFn + kUFnFlagsOff, &oldFlags, sizeof(oldFlags));
+    return parms[21] != 0;
+}
+
 // ---- Read-only probe (no engine calls): validates the GUObjectArray RVA for this build ----
 // FUObjectArray: 4 ints, then TUObjectArray { FUObjectItem* Objects; int MaxElements; int NumElements; }.
 // FUObjectItem = { UObject* Object; int Flags; int ClusterIndex; int Serial } -> stride 24.
@@ -630,9 +657,23 @@ static void probeGUObjectArray(uintptr_t libBase, uintptr_t gname) {
     }
     grso_log("probe done in %lds: validObj=%d UClass=%d LineOfSightTo=%d obj=0x%lx",
              (long)time(nullptr) - t0, validObj, classCount, fnCount, (unsigned long)fnObj);
-    grso_log("probe RESULT: %s", (classCount > 1000 && fnCount == 1) ? "OK (array and function found)"
-                                                                    : "NOT VALID (do not use LOS)");
+    // Verify the ProcessEvent slot (vtable index 76) and the UFunction header before LOS is enabled
+    uintptr_t pe = 0; uint32_t flags = 0, parms = 0;
+    if (fnCount == 1 && isValid64(fnObj)) {
+        pe    = getA(getA(fnObj) + kProcessEventIdx * 8);
+        flags = (uint32_t)getI(fnObj + kUFnFlagsOff);
+        parms = (uint32_t)getI(fnObj + kUFnParmsSizeOff);
+    }
+    bool peOk = pe > libBase && pe < libBase + 0x10000000;
+    grso_log("probe PE slot=0x%lx inLib=%d UFunction flags=0x%x parmsSize=%u", (unsigned long)pe, (int)peOk,
+             flags, parms);
+    bool ready = classCount > 1000 && fnCount == 1 && peOk && parms >= 16 && parms <= 64;
+    if (ready) { g_losFn = fnObj; g_losReady = true; }
+    grso_log("probe RESULT: %s", ready ? "OK (LOS enabled for aim)" : "NOT VALID (LOS disabled, aim idle)");
 }
+
+// Aim target kept between frames (sticky lock); 0 = none
+static uintptr_t g_lockedPawn = 0;
 
 // Main reader thread
 
@@ -941,6 +982,10 @@ static void* grsoThreadFunc(void*) {
                 }
                 // Aim candidate: inside the FOV, within max distance, closest to the crosshair (no cover check)
                 if (aimAllowed && !data->isKnocked && !(request.options.ignoreBot && data->isBot)) {
+                    if (!g_losReady) {
+                        static bool losWarned = false;
+                        if (!losWarned) { losWarned = true; grso_log("aim idle: line-of-sight not validated by the probe"); }
+                    }
                     Vec3 tgt = aimTargetPos(pBase, request.options.aimT, isTrain, isMetro);
                     float md = getDistance(MyPos, tgt);
                     if (selfADS) tgt.Z -= md * 1.3f;   // drop compensation when scoped (reference)
@@ -951,9 +996,14 @@ static void* grsoThreadFunc(void*) {
                         float ddx = s.X - width * 0.5f, ddy = s.Y - height * 0.5f;
                         float scr = sqrtf(ddx * ddx + ddy * ddy);
                         if (scr <= (float)request.options.aimingRange &&
-                            md <= (float)request.options.aimingDist && scr < bestScr) {
-                            bestScr = scr; bestTgt = tgt; haveTgt = true;
-                            bestPawn = pBase; bestTrain = isTrain; bestMetro = isMetro;
+                            md <= (float)request.options.aimingDist) {
+                            // Sticky lock: keep the current target while it stays valid
+                            float score = scr - (pBase == g_lockedPawn ? 1e6f : 0.f);
+                            // Only players with a clear line from the camera (out of cover) can be targeted
+                            if (score < bestScr && losVisible(playerController, pBase)) {
+                                bestScr = score; bestTgt = tgt; haveTgt = true;
+                                bestPawn = pBase; bestTrain = isTrain; bestMetro = isMetro;
+                            }
                         }
                     }
                 }
@@ -981,6 +1031,7 @@ static void* grsoThreadFunc(void*) {
         g_aim.camMgr.store(CameraManager);
         g_aim.self.store(LocalPlayer);
         g_aim.pawn.store(haveTgt ? bestPawn : 0);
+        g_lockedPawn = haveTgt ? bestPawn : 0;
 
         resp.Success = resp.PlayerCount > 0;
         if (loopCount % 300 == 0 && (resp.VehicleCount || resp.GrenadeCount)) {
