@@ -312,7 +312,13 @@ static bool isShapeVehicleClass(uintptr_t gname, uintptr_t actor) {
 }
 
 static const char* vehicleLabel(const char* n) {
-    if (containsCI(n, "Controller") || containsCI(n, "AIC")) return nullptr;
+    if (containsCI(n, "Controller") || containsCI(n, "AIC") || containsCI(n, "Wrapper") || containsCI(n, "Item"))
+        return nullptr;
+    // Name rules only for vehicle-type names (VH_) and pick-up vehicles (PickUp_ without BP, as in the reference).
+    // Case-insensitive keys like "pickup" used to match loot actors, which showed false vehicle labels on the ground.
+    bool vhName = strstr(n, "VH_") != nullptr;
+    bool pickUp = strstr(n, "PickUp_") != nullptr && strstr(n, "BP") == nullptr;
+    if (!vhName && !pickUp) return nullptr;
     // Keys are matched case-insensitively. Order matters: specific keys first.
     static const struct { const char* key; const char* label; } kVeh[] = {
         {"snowmobile", "Snow Mobile"}, {"snowbike", "Snow Bike"}, {"snowboard", "Snow Board"},
@@ -329,6 +335,8 @@ static const char* vehicleLabel(const char* n) {
 
 static bool isGrenadeName(const char* n) {
     if (!(strstr(n, "Grenade") || strstr(n, "Frag") || strstr(n, "Molotov"))) return false;
+    // A thrown grenade is a projectile actor (BP_Projectile_FragGrenade_C); static grenade-named actors are not live grenades
+    if (!strstr(n, "Projectile")) return false;
     // Blast, fire, smoke and effect actors can stay in the world for seconds after the throw
     static const char* kBad[] = {"Predict", "Mark", "Pickup", "Loot", "Item", "Icon", "Drop", "UI",
                                  "Widget", "Box", "Spawn", "Shop", "Explo", "Effect", "Fx", "FX",
@@ -800,6 +808,11 @@ static void* grsoThreadFunc(void*) {
                 }
                 data->Distance      = getDistance(MyPos, ObjPos);
                 data->isKnocked     = (data->Health <= 0.f && data->Healthy > 0.f);
+                if (dbgBudget > 0 && loopCount % 300 == 0) {
+                    grso_log("pl %s bot=%d ai=%d dist=%.0f vis=%d dlr=%.3f", data->PlayerNameByte,
+                             (int)data->isBot, (int)aiFlag, data->Distance, (int)data->isVisible, EntityRender - LocalRender);
+                    dbgBudget--;
+                }
 
                 // Off-screen players only need count + edge-arrow data (set above).
                 // Bones, weapon and radar are heavy memory reads, so they run on-screen only.

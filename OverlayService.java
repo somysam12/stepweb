@@ -293,8 +293,13 @@ public class OverlayService extends Service {
                 boolean lying = pb != null && bh < (pb[2] - pb[0]) * 0.6f;
                 float boxL = hx - bw / 2, boxT = top, boxR = hx + bw / 2, boxB = bottom;
                 if (lying) { boxL = pb[0]; boxT = pb[1]; boxR = pb[2]; boxB = pb[3]; }
+                else if (pb != null && pb[3] - pb[1] > bh) {
+                    // Head-to-root is only a few pixels at long range; the bones span the whole body
+                    float bwB = Math.max(bw, (pb[2] - pb[0]) * 0.6f);
+                    boxL = hx - bwB / 2; boxR = hx + bwB / 2; boxT = pb[1]; boxB = pb[3];
+                }
                 boolean onBody = getPlayerDepth(i) > 1f
-                    && (lying ? (boxR - boxL >= 2f || boxB - boxT >= 2f) : bh >= 2f)
+                    && (boxB - boxT >= 1f || boxR - boxL >= 1f)
                     && !(boxR < 0 || boxL > sw || boxB < 0 || boxT > sh);
 
                 // Edge arrow for each in-range player whose body is off-screen (enemy red, bot white)
@@ -399,9 +404,8 @@ public class OverlayService extends Service {
             for (int k = 0; k < n.length(); k++) if (n.charAt(k) >= 0x2E80) { cjk = true; break; }
             if (!cjk) return n;
             if (n.contains("训练机器人")) return "Training Bot";
-            if (n.contains("机器人")) return "Bot";
-            if (n.contains("训练")) return "Training";
-            return bot ? "Bot" : "Player";
+            if (!bot) return n;          // real players keep their own name
+            return "Bot";
         }
 
         // Vehicle labels, and the grenade ring + warning
