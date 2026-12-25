@@ -527,6 +527,22 @@ static PlayerBone GetPlayerBoneGRSO(uintptr_t pBase, CameraView& cv, bool isTrai
 
 static PlayerWeapon GetPlayerWeaponGRSO(uintptr_t base) {
     PlayerWeapon p;
+    // Current weapon from the weapon manager (same chain as the reference):
+    // WeaponManagerComponent -> CurrentWeaponReplicated -> ShootWeaponEntityComp -> WeaponId
+    uintptr_t wmc = getA(base + OffsetsAll64::WeaponManagerComponent);
+    if (isValid64(wmc)) {
+        uintptr_t cur = getA(wmc + OffsetsAll64::CurrentWeaponReplicated);
+        if (isValid64(cur)) {
+            uintptr_t comp = getA(cur + OffsetsAll64::ShootWeaponEntityComp);
+            if (isValid64(comp)) {
+                p.isWeapon = true;
+                p.id   = getI(comp + OffsetsAll64::WeaponId);
+                p.ammo = getI(cur + OffsetsAll64::CurBulletNumInClip);
+                return p;
+            }
+        }
+    }
+    // Fallback: child actor that is drawn (old path)
     // TArray<child>: data pointer at +0, element count at +8
     uintptr_t arr = getA(base + OffsetsAll64::Children);
     int count = getI(base + OffsetsAll64::Children + 8);

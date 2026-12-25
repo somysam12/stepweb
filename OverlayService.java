@@ -349,7 +349,8 @@ public class OverlayService extends Service {
                 float nameY = hpTop - 3f * density;
                 if (showName) {
                     String label = (i + 1) + ": " + englishName(getPlayerName(i), bot);
-                    pText.setColor(bot ? Color.WHITE : Color.GREEN);
+                    // Enemy name follows the cover state too: green in view, red in cover (bots stay white)
+                    pText.setColor(bot ? Color.WHITE : (vis ? Color.GREEN : Color.RED));
                     c.drawText(label, hx, nameY, pText);
                 }
                 if (showWeapon) {
