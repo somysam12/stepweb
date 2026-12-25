@@ -72,7 +72,7 @@ public class OverlayService extends Service {
                     out = null;
                 }
             }
-            log("===== ZeroKill SESSION START  logPath=" + logPath + " =====");
+            log("===== ThorEsp SESSION START  logPath=" + logPath + " =====");
             log("Android API=" + Build.VERSION.SDK_INT + "  Device=" + Build.MODEL);
         }
 
@@ -87,7 +87,7 @@ public class OverlayService extends Service {
         }
 
         static synchronized void close() {
-            log("===== ZeroKill SESSION END =====");
+            log("===== ThorEsp SESSION END =====");
             if (out != null) { out.flush(); out.close(); out = null; }
         }
     }
@@ -185,9 +185,9 @@ public class OverlayService extends Service {
         private static final int   COL_BOT_VIS   = Color.WHITE;
         private static final int   COL_BOT_HID   = Color.BLACK;
 
-        private final Paint pStroke  = mk(Color.WHITE, 2f,   false);
-        private final Paint pSkel    = mk(Color.WHITE, 1.5f, false);
-        private final Paint pBox     = mk(Color.GREEN, 1.5f, false);
+        private final Paint pStroke  = mk(Color.WHITE, 3f,   false);
+        private final Paint pSkel    = mk(Color.WHITE, 2.5f, false);
+        private final Paint pBox     = mk(Color.GREEN, 2.5f, false);
         private final Paint pBoxFill = mk(Color.GREEN, 0f,   true);
         private final Paint pHeadDot = mk(Color.YELLOW, 0f, true);      // small filled dot on the head
         private final Paint pHpBg    = mk(Color.argb(150, 0, 0, 0), 0f, true);
@@ -560,7 +560,7 @@ public class OverlayService extends Service {
             pWater.setAntiAlias(true);
             pWater.setShadowLayer(3f, 0, 0, Color.BLACK);
             pWater.setTextAlign(Paint.Align.RIGHT);
-            c.drawText("ZEROKILL | 4.7", getWidth() - side, bottom, pWater);
+            c.drawText("THORESP | 4.7", getWidth() - side - 14f * getResources().getDisplayMetrics().density, bottom, pWater);
         }
 
         // Expiry text, refreshed every 5 s. Server value is read as IST.
@@ -729,7 +729,7 @@ public class OverlayService extends Service {
         String channelId = "ester_overlay";
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             NotificationChannel ch = new NotificationChannel(
-                channelId, "ZeroKill Overlay", NotificationManager.IMPORTANCE_LOW);
+                channelId, "ThorEsp Overlay", NotificationManager.IMPORTANCE_LOW);
             ch.setShowBadge(false);
             NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
             if (nm != null) nm.createNotificationChannel(ch);
@@ -737,7 +737,7 @@ public class OverlayService extends Service {
         Notification.Builder nb = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
             ? new Notification.Builder(this, channelId)
             : new Notification.Builder(this);
-        Notification n = nb.setContentTitle("ZeroKill")
+        Notification n = nb.setContentTitle("ThorEsp")
             .setContentText("Overlay active")
             .setSmallIcon(android.R.drawable.ic_menu_view)
             .build();
@@ -940,7 +940,7 @@ public class OverlayService extends Service {
         LinearLayout titleBox = new LinearLayout(this);
         titleBox.setOrientation(LinearLayout.VERTICAL);
         titleBox.setPadding(dp(8), 0, 0, 0);
-        titleBox.addView(text("ZEROKILL", 15, C_TEXT, true));
+        titleBox.addView(text("THORESP", 15, C_TEXT, true));
         statusTv = text("\u25CF Waiting for game", 10, C_SUB, false);
         titleBox.addView(statusTv);
         header.addView(titleBox, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
