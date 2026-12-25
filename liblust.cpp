@@ -590,6 +590,50 @@ static PlayerWeapon GetPlayerWeaponGRSO(uintptr_t base) {
     return p;
 }
 
+// ---- Read-only probe (no engine calls): validates the GUObjectArray RVA for this build ----
+// FUObjectArray: 4 ints, then TUObjectArray { FUObjectItem* Objects; int MaxElements; int NumElements; }.
+// FUObjectItem = { UObject* Object; int Flags; int ClusterIndex; int Serial } -> stride 24.
+// Sanity: a correct array holds thousands of UClass objects. A wrong RVA gives almost none.
+static void probeGUObjectArray(uintptr_t libBase, uintptr_t gname) {
+    const uintptr_t kGUObjectRVA = 0xF0C0A70;   // Zyrox BGMI value, to verify on device
+    const int kItem = 24;
+    uintptr_t guo  = libBase + kGUObjectRVA;
+    uintptr_t objs = getA(guo + 0x10);
+    int num        = getI(guo + 0x1C);
+    grso_log("probe GUObjectArray rva=0x%lx Objects=0x%lx Num=%d", (unsigned long)kGUObjectRVA,
+             (unsigned long)objs, num);
+    if (!isValid64(objs) || num <= 1000 || num > 2000000) { grso_log("probe FAIL: bad array header"); return; }
+    long t0 = (long)time(nullptr);
+    static uint8_t blk[1024 * 24];
+    int classCount = 0, validObj = 0, fnCount = 0;
+    uintptr_t fnObj = 0;
+    char cname[128], oname[128];
+    for (int b = 0; b < num; b += 1024) {
+        int n = (num - b < 1024) ? (num - b) : 1024;
+        vm_readv(objs + (uintptr_t)b * kItem, blk, (size_t)n * kItem);
+        for (int k = 0; k < n; k++) {
+            uintptr_t o = 0;
+            memcpy(&o, blk + (size_t)k * kItem, sizeof(o));
+            if (!isValid64(o)) continue;
+            validObj++;
+            uintptr_t cls = getA(o + 0x10);
+            if (!isValid64(cls)) continue;
+            cname[0] = 0;
+            getGNameRes(gname, cls, cname);
+            if (strcmp(cname, "Class") == 0) classCount++;
+            else if (strcmp(cname, "Function") == 0) {
+                oname[0] = 0;
+                getGNameRes(gname, o, oname);
+                if (strcmp(oname, "LineOfSightTo") == 0) { fnCount++; fnObj = o; }
+            }
+        }
+    }
+    grso_log("probe done in %lds: validObj=%d UClass=%d LineOfSightTo=%d obj=0x%lx",
+             (long)time(nullptr) - t0, validObj, classCount, fnCount, (unsigned long)fnObj);
+    grso_log("probe RESULT: %s", (classCount > 1000 && fnCount == 1) ? "OK (array and function found)"
+                                                                    : "NOT VALID (do not use LOS)");
+}
+
 // Main reader thread
 
 static void grso_close() {
@@ -682,6 +726,8 @@ static void* grsoThreadFunc(void*) {
         auto playerController = getA(serverCon + OffsetsAll64::PlayerController);
         auto uMyObject     = getA(playerController + OffsetsAll64::STExtraBaseCharacter);
         auto gname         = getA(getA(base + OffsetsGame::GNames) + 0x110);
+        static bool guProbed = false;
+        if (!guProbed && loopCount >= 50) { guProbed = true; probeGUObjectArray(base, gname); }
         auto CameraManager = getA(playerController + OffsetsAll64::PlayerCameraManager);
         auto LocalPlayer   = getA(playerController + OffsetsAll64::AcknowledgedPawn);
 
