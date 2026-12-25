@@ -189,13 +189,13 @@ public class OverlayService extends Service {
         private final Paint pSkel    = mk(Color.WHITE, 1.5f, false);
         private final Paint pBox     = mk(Color.GREEN, 1.5f, false);
         private final Paint pBoxFill = mk(Color.GREEN, 0f,   true);
-        private final Paint pHeadDot = mk(Color.YELLOW, 1.5f, false);   // ring only, not filled
+        private final Paint pHeadDot = mk(Color.YELLOW, 0f, true);      // small filled dot on the head
         private final Paint pHpBg    = mk(Color.argb(150, 0, 0, 0), 0f, true);
         private final Paint pHpFill  = mk(Color.GREEN, 0f,   true);
         private final Paint pHpOut   = mk(Color.BLACK, 1.5f, false);
         private final Paint pText;
         private final Paint pArrow   = mk(Color.RED, 0f, true);
-        private final Paint pPill    = mk(Color.argb(115, 255, 221, 0), 0f, true);   // transparent yellow
+        private final Paint pPill    = mk(Color.argb(150, 190, 160, 0), 0f, true);   // darker transparent yellow
         private final Paint pCounter;
         private final Paint pSep;
         private final Paint pDot     = mk(Color.RED, 0f, true);
@@ -362,16 +362,16 @@ public class OverlayService extends Service {
                 if (!onBody) continue;
 
                 int col = lineColor(bot, vis);
+                int boxCol = vis ? Color.GREEN : Color.RED;   // box and enemy skeleton: green out of cover, red in cover
                 if (showLine) {
                     pStroke.setColor(col);
                     c.drawLine(anchorX, anchorY, hx, hy, pStroke);
                 }
                 if (showSkel && hasBones(i)) {
                     float[] b = getBones(i);
-                    if (b != null && b.length == 34) drawSkel(c, b, col);
+                    if (b != null && b.length == 34) drawSkel(c, b, bot ? col : boxCol);
                 }
                 // Box: green out of cover, red in cover (enemy and bot alike); translucent fill
-                int boxCol = vis ? Color.GREEN : Color.RED;
                 pBox.setColor(boxCol);
                 pBoxFill.setColor(Color.argb(55, Color.red(boxCol), Color.green(boxCol), Color.blue(boxCol)));
                 if (showBox) {
@@ -379,9 +379,8 @@ public class OverlayService extends Service {
                     c.drawRect(boxL, boxT, boxR, boxB, pBox);
                 }
                 if (showHeadDot) {
-                    // Ring shrinks with distance: about 4 dp close up, 1.2 dp at range
-                    float rDp = Math.max(1.2f, Math.min(4f, 60f / Math.max(dist, 1f)));
-                    pHeadDot.setStrokeWidth(Math.max(0.8f, rDp * 0.4f) * density);
+                    // Dot shrinks with distance: about 3 dp close up, 1.2 dp at range
+                    float rDp = Math.max(1.2f, Math.min(3f, 40f / Math.max(dist, 1f)));
                     c.drawCircle(hx, hy, rDp * density, pHeadDot);
                 }
 
@@ -403,7 +402,7 @@ public class OverlayService extends Service {
                 float nameY = hpTop - 3f * density;
                 if (showName) {
                     String label = (i + 1) + ": " + englishName(getPlayerName(i), bot);
-                    pText.setColor(bot ? Color.WHITE : Color.GREEN);
+                    pText.setColor(bot ? Color.WHITE : Color.RED);
                     c.drawText(label, hx, nameY, pText);
                 }
                 if (showWeapon) {
@@ -469,7 +468,7 @@ public class OverlayService extends Service {
                 float[] vi = getVehicleInfo();
                 String[] vn = getVehicleNames();
                 if (vi != null && vn != null) {
-                    pText.setColor(Color.rgb(120, 220, 255));
+                    pText.setColor(Color.GREEN);
                     // Nearest first. A label that would overlap a nearer one is skipped, not moved.
                     Integer[] order = new Integer[vn.length];
                     for (int i = 0; i < order.length; i++) order[i] = i;
@@ -627,7 +626,7 @@ public class OverlayService extends Service {
             float gap = h * 0.25f, dotR = h * 0.18f;
             float total = 0;
             for (int k = 0; k < parts.size(); k++) {
-                if (k > 0) total += gap * 2 + pSep.measureText("|");
+                if (k > 0) total += gap * 2;
                 total += dotR * 2 + gap + pCounter.measureText(parts.get(k));
             }
             float pad = h * 0.7f;
@@ -637,10 +636,7 @@ public class OverlayService extends Service {
             float baseY = cy - (pCounter.descent() + pCounter.ascent()) / 2f;
             float x = left + pad;
             for (int k = 0; k < parts.size(); k++) {
-                if (k > 0) {
-                    c.drawText("|", x + gap, baseY, pSep);
-                    x += gap * 2 + pSep.measureText("|");
-                }
+                if (k > 0) x += gap * 2;
                 pDot.setColor(dots.get(k));
                 c.drawCircle(x + dotR, cy, dotR, pDot);
                 x += dotR * 2 + gap;
@@ -891,7 +887,7 @@ public class OverlayService extends Service {
         iv.setImageResource(R.drawable.ester_menu_icon);
         iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
         iv.setAdjustViewBounds(false);
-        int sz = dp(56);
+        int sz = dp(72);
         iv.setLayoutParams(new FrameLayout.LayoutParams(sz, sz));
         return iv;
     }

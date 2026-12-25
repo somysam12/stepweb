@@ -735,24 +735,39 @@ static uintptr_t g_lockedPawn = 0;
 struct LosCache { uintptr_t key; int state; int pend; int64_t t; };   // state: 1 clear, 0 blocked, -1 unknown
 static LosCache g_los[64];
 static int g_losCallsThisFrame = 0;
-static bool losOutOfCover(uintptr_t pc, uintptr_t pBase, float distM) {
-    if (!g_losReady || distM > 250.f) return true;
-    LosCache* e = nullptr;
-    for (auto& c : g_los) if (c.key == pBase) { e = &c; break; }
-    if (!e) {
-        e = &g_los[0];
-        for (auto& c : g_los) if (c.t < e->t) e = &c;     // reuse the oldest slot
-        e->key = pBase; e->state = -1; e->pend = 0; e->t = 0;
-    }
+static LosCache* losFind(uintptr_t key) {
+    for (auto& c : g_los) if (c.key == key) return &c;
+    return nullptr;
+}
+static LosCache* losAlloc(uintptr_t key) {
+    LosCache* e = &g_los[0];
+    for (auto& c : g_los) if (c.t < e->t) e = &c;     // reuse the oldest slot
+    e->key = key; e->state = -1; e->pend = 0; e->t = 0;
+    return e;
+}
+// Time of the last sample for this player (0 = never): the stalest players are refreshed first
+static int64_t losLastSample(uintptr_t key) {
+    LosCache* e = losFind(key);
+    return e ? e->t : 0;
+}
+// Refresh one player if its sample is older than 400 ms and the frame budget allows
+static void losRefresh(uintptr_t pc, uintptr_t key, float distM) {
+    if (!g_losReady || distM > 250.f || g_losCallsThisFrame >= 4) return;
+    LosCache* e = losFind(key);
+    if (!e) e = losAlloc(key);
     int64_t now = monoMs();
-    if (now - e->t >= 400 && g_losCallsThisFrame < 4) {
-        g_losCallsThisFrame++;
-        int raw = losVisible(pc, pBase) ? 1 : 0;
-        e->t = now;
-        if (e->state == -1 || raw == e->state) { e->state = raw; e->pend = 0; }
-        else if (++e->pend >= 2) { e->state = raw; e->pend = 0; }
-    }
-    return e->state != 0;
+    if (now - e->t < 400) return;
+    g_losCallsThisFrame++;
+    int raw = losVisible(pc, key) ? 1 : 0;
+    e->t = now;
+    if (e->state == -1 || raw == e->state) { e->state = raw; e->pend = 0; }
+    else if (++e->pend >= 2) { e->state = raw; e->pend = 0; }
+}
+// True = out of cover. Unknown (no sample yet, or probe not valid) counts as out of cover.
+static bool losOutOfCover(uintptr_t key) {
+    if (!g_losReady) return true;
+    LosCache* e = losFind(key);
+    return !e || e->state != 0;
 }
 
 // Main reader thread
@@ -874,6 +889,9 @@ static void* grsoThreadFunc(void*) {
         Vec3 bestTgt(0.f, 0.f, 0.f);
         bool haveTgt = false;
         g_losCallsThisFrame = 0;
+        int onScrIdx[16];
+        uintptr_t onScrBase[16];
+        int onScrCount = 0;
         uintptr_t bestPawn = 0;
         char bestName[100] = "";
         bool bestTrain = false, bestMetro = false;
@@ -1055,7 +1073,7 @@ static void* grsoThreadFunc(void*) {
                 };
                 bool onScreen = data->ScreenDepth > 1.f && (inView(headSc) || inView(pelvisSc));
                 if (onScreen) {
-                    data->isVisible     = losOutOfCover(playerController, pBase, data->Distance);  // true = out of cover
+                    if (onScrCount < 16) { onScrIdx[onScrCount] = resp.PlayerCount; onScrBase[onScrCount] = pBase; onScrCount++; }
                     data->HeadLocation  = World2Screen(cameraView, ObjPos);
                     data->RadarLocation = World2RadarRound(CameraCache, ObjPos,
                         {(float)(width / 4), (float)(height / 4)}, request.radarSize);
@@ -1095,6 +1113,26 @@ static void* grsoThreadFunc(void*) {
                     }
                 }
                 resp.PlayerCount++;
+            }
+        }
+
+        // Colour line of sight for on-screen players: stalest first, so every player gets its turn
+        // within the per-frame budget (a fixed order starved the later players).
+        {
+            int64_t age[16];
+            int64_t nowL = monoMs();
+            for (int a = 0; a < onScrCount; a++) age[a] = nowL - losLastSample(onScrBase[a]);
+            for (int a = 0; a < onScrCount; a++)
+                for (int b2 = a + 1; b2 < onScrCount; b2++)
+                    if (age[b2] > age[a]) {
+                        std::swap(age[a], age[b2]);
+                        std::swap(onScrBase[a], onScrBase[b2]);
+                        std::swap(onScrIdx[a], onScrIdx[b2]);
+                    }
+            for (int a = 0; a < onScrCount; a++) {
+                PlayerData* pd = &resp.Players[onScrIdx[a]];
+                losRefresh(playerController, onScrBase[a], pd->Distance);
+                pd->isVisible = losOutOfCover(onScrBase[a]);
             }
         }
 
