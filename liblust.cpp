@@ -525,6 +525,27 @@ static PlayerBone GetPlayerBoneGRSO(uintptr_t pBase, CameraView& cv, bool isTrai
     return b;
 }
 
+// Per-player visibility debounce: a change of state is applied only after it has held for kDebounceMs.
+// Keyed by pawn pointer; a slot is reused when another pawn hashes to it.
+struct VisDebounce { uintptr_t key; bool stable; bool pending; int64_t since; };
+static VisDebounce g_visDeb[128];
+static const int64_t kDebounceMs = 150;
+
+static int64_t monoMs() {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+static bool debounceVisible(uintptr_t key, bool raw) {
+    int64_t now = monoMs();
+    VisDebounce& d = g_visDeb[(key >> 4) % 128];
+    if (d.key != key) { d.key = key; d.stable = raw; d.pending = raw; d.since = now; return raw; }
+    if (raw != d.pending) { d.pending = raw; d.since = now; }
+    else if (raw != d.stable && now - d.since >= kDebounceMs) d.stable = raw;
+    return d.stable;
+}
+
 static PlayerWeapon GetPlayerWeaponGRSO(uintptr_t base) {
     PlayerWeapon p;
     // Current weapon from the weapon manager (same chain as the reference):
@@ -811,11 +832,8 @@ static void* grsoThreadFunc(void*) {
                 // In view = rendered this frame or the last one. Exact equality flickered by a frame,
                 // so a tolerance is used. The on-screen render time is preferred when the local value
                 // proves the engine keeps it updated (it is at +4 from LastRenderTime).
-                float EntityOnScr = getF(Mesh + OffsetsAll64::LastRenderTime + 4);
-                float LocalOnScr  = LocalMesh ? getF(LocalMesh + OffsetsAll64::LastRenderTime + 4) : -1.0f;
-                bool  onScrValid  = LocalMesh && fabsf(LocalOnScr - LocalRender) < 0.05f;
-                float dRender     = onScrValid ? (EntityOnScr - LocalOnScr) : (EntityRender - LocalRender);
-                data->isVisible   = LocalMesh && fabsf(dRender) < 0.05f;
+                bool rawVisible = LocalMesh && fabsf(EntityRender - LocalRender) < 0.05f;
+                data->isVisible = debounceVisible(pBase, rawVisible);
                 vm_readv(pBase + OffsetsAll64::NearDeathBreath, &data->Healthy, sizeof(data->Healthy));
                 // Bot = engine AI flag OR a known bot/training actor class.
                 // (Training dummies and metro AI do not always set bIsAI.)
@@ -844,9 +862,9 @@ static void* grsoThreadFunc(void*) {
                 data->Distance      = getDistance(MyPos, ObjPos);
                 data->isKnocked     = (data->Health <= 0.f && data->Healthy > 0.f);
                 if (dbgBudget > 0 && loopCount % 300 == 0) {
-                    grso_log("pl %s bot=%d ai=%d ens=%d dist=%.0f vis=%d dlr=%.3f dos=%.3f", data->PlayerNameByte,
+                    grso_log("pl %s bot=%d ai=%d ens=%d dist=%.0f vis=%d dlr=%.3f", data->PlayerNameByte,
                              (int)data->isBot, (int)aiFlag, (int)ensureFlag, data->Distance, (int)data->isVisible,
-                             EntityRender - LocalRender, EntityOnScr - LocalOnScr);
+                             EntityRender - LocalRender);
                     dbgBudget--;
                 }
 
