@@ -795,6 +795,7 @@ static void* grsoThreadFunc(void*) {
         Vec3 bestTgt(0.f, 0.f, 0.f);
         bool haveTgt = false;
         uintptr_t bestPawn = 0;
+        char bestName[100] = "";
         bool bestTrain = false, bestMetro = false;
         // Our own pawn: firing / ADS state gates the aimbot (reference behaviour)
         bool selfFiring = false, selfADS = false;
@@ -955,9 +956,11 @@ static void* grsoThreadFunc(void*) {
                 data->Distance      = getDistance(MyPos, ObjPos);
                 data->isKnocked     = (data->Health <= 0.f && data->Healthy > 0.f);
                 if (dbgBudget > 0 && loopCount % 300 == 0) {
-                    grso_log("pl %s bot=%d ai=%d ens=%d dist=%.0f vis=%d dlr=%.3f", data->PlayerNameByte,
+                    // los: engine line of sight (1 = clear, 0 = blocked, -1 = not checked / probe not valid)
+                    int losDbg = (g_losReady && data->Distance <= 250.f) ? (losVisible(playerController, pBase) ? 1 : 0) : -1;
+                    grso_log("pl %s bot=%d ai=%d ens=%d dist=%.0f vis=%d dlr=%.3f los=%d", data->PlayerNameByte,
                              (int)data->isBot, (int)aiFlag, (int)ensureFlag, data->Distance, (int)data->isVisible,
-                             EntityRender - LocalRender);
+                             EntityRender - LocalRender, losDbg);
                     dbgBudget--;
                 }
 
@@ -1004,6 +1007,7 @@ static void* grsoThreadFunc(void*) {
                             if (score < bestScr && losVisible(playerController, pBase)) {
                                 bestScr = score; bestTgt = tgt; haveTgt = true;
                                 bestPawn = pBase; bestTrain = isTrain; bestMetro = isMetro;
+                                memcpy(bestName, data->PlayerNameByte, sizeof(bestName));
                             }
                         }
                     }
@@ -1032,6 +1036,8 @@ static void* grsoThreadFunc(void*) {
         g_aim.camMgr.store(CameraManager);
         g_aim.self.store(LocalPlayer);
         g_aim.pawn.store(haveTgt ? bestPawn : 0);
+        if (haveTgt && loopCount % 300 == 0)
+            grso_log("AIM tgt=%s los=1 md=%.0f", bestName, getDistance(MyPos, bestTgt));
         g_lockedPawn = haveTgt ? bestPawn : 0;
 
         resp.Success = resp.PlayerCount > 0;
