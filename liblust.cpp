@@ -527,14 +527,23 @@ static PlayerBone GetPlayerBoneGRSO(uintptr_t pBase, CameraView& cv, bool isTrai
 
 static PlayerWeapon GetPlayerWeaponGRSO(uintptr_t base) {
     PlayerWeapon p;
-    uintptr_t addr[3];
-    vm_readv(getA(base + OffsetsAll64::Children), addr, sizeof(addr));
-    for (int i = 0; i < (int)(sizeof(addr)/sizeof(uintptr_t)); i++) {
-        if (isValid64(addr[0]) && getI(addr[i] + OffsetsAll64::DrawShootLineTime) == 2) {
-            p.isWeapon = true;
-            p.id   = getI(getA(addr[i] + OffsetsAll64::WeaponEntityComp) + OffsetsAll64::WeaponId);
-            p.ammo = getI(addr[i] + OffsetsAll64::CurBulletNumInClip);
-        }
+    // TArray<child>: data pointer at +0, element count at +8
+    uintptr_t arr = getA(base + OffsetsAll64::Children);
+    int count = getI(base + OffsetsAll64::Children + 8);
+    if (!isValid64(arr) || count <= 0 || count > 64) return p;
+    if (count > 8) count = 8;
+    uintptr_t addr[8] = {0};
+    vm_readv(arr, addr, (size_t)count * sizeof(uintptr_t));
+    for (int i = 0; i < count; i++) {
+        // Check each element (the old code checked addr[0] on every pass)
+        if (!isValid64(addr[i])) continue;
+        if (getI(addr[i] + OffsetsAll64::DrawShootLineTime) != 2) continue;
+        uintptr_t comp = getA(addr[i] + OffsetsAll64::WeaponEntityComp);
+        if (!isValid64(comp)) continue;
+        p.isWeapon = true;
+        p.id   = getI(comp + OffsetsAll64::WeaponId);
+        p.ammo = getI(addr[i] + OffsetsAll64::CurBulletNumInClip);
+        break;
     }
     return p;
 }
@@ -666,7 +675,7 @@ static void* grsoThreadFunc(void*) {
         bool aimAllowed = request.otherFeature.Aimbot &&
                           (!request.options.pour || selfFiring);   // pour = "aim only while firing"
         int actorCount = (ActorArray.count > 0 && ActorArray.count < 200000) ? ActorArray.count : 0;
-        int dbgBudget = (loopCount % 300 == 0) ? 8 : 0;
+        int dbgBudget = (loopCount % 300 == 0) ? 24 : 0;
         for (int i = 0; i < actorCount && resp.PlayerCount < maxplayerCount; i++) {
             uintptr_t pBase = ActorArray[i];
             if (!isValid64(pBase)) continue;
@@ -783,13 +792,23 @@ static void* grsoThreadFunc(void*) {
                 // Off-screen players are kept: the overlay counts them and draws arrows for them.
 
                 float LocalRender = LocalMesh ? getF(LocalMesh + OffsetsAll64::LastRenderTime) : -1.0f;
-                data->isVisible   = (EntityRender == LocalRender);
+                // In view = rendered this frame or the last one. Exact equality flickered by a frame,
+                // so a tolerance is used. The on-screen render time is preferred when the local value
+                // proves the engine keeps it updated (it is at +4 from LastRenderTime).
+                float EntityOnScr = getF(Mesh + OffsetsAll64::LastRenderTime + 4);
+                float LocalOnScr  = LocalMesh ? getF(LocalMesh + OffsetsAll64::LastRenderTime + 4) : -1.0f;
+                bool  onScrValid  = LocalMesh && fabsf(LocalOnScr - LocalRender) < 0.05f;
+                float dRender     = onScrValid ? (EntityOnScr - LocalOnScr) : (EntityRender - LocalRender);
+                data->isVisible   = LocalMesh && fabsf(dRender) < 0.05f;
                 vm_readv(pBase + OffsetsAll64::NearDeathBreath, &data->Healthy, sizeof(data->Healthy));
                 // Bot = engine AI flag OR a known bot/training actor class.
                 // (Training dummies and metro AI do not always set bIsAI.)
                 bool aiFlag = false;
                 vm_readv(pBase + OffsetsAll64::bIsAI, &aiFlag, sizeof(aiFlag));
-                data->isBot = aiFlag || isTrain || isMetro || strstr(name, "AI") ||
+                // bEnsure is the bot flag Zyrox ESP uses. BGMI's bIsAI (0xA50) read 0 for every player in the log.
+                bool ensureFlag = false;
+                if (OffsetsAll64::bEnsure) vm_readv(pBase + OffsetsAll64::bEnsure, &ensureFlag, sizeof(ensureFlag));
+                data->isBot = ensureFlag || aiFlag || isTrain || isMetro || strstr(name, "AI") ||
                               strstr(name, "Taget") || strstr(name, "Robot");
                 if (request.options.ignoreAi && data->isBot) continue;
 
@@ -809,8 +828,9 @@ static void* grsoThreadFunc(void*) {
                 data->Distance      = getDistance(MyPos, ObjPos);
                 data->isKnocked     = (data->Health <= 0.f && data->Healthy > 0.f);
                 if (dbgBudget > 0 && loopCount % 300 == 0) {
-                    grso_log("pl %s bot=%d ai=%d dist=%.0f vis=%d dlr=%.3f", data->PlayerNameByte,
-                             (int)data->isBot, (int)aiFlag, data->Distance, (int)data->isVisible, EntityRender - LocalRender);
+                    grso_log("pl %s bot=%d ai=%d ens=%d dist=%.0f vis=%d dlr=%.3f dos=%.3f", data->PlayerNameByte,
+                             (int)data->isBot, (int)aiFlag, (int)ensureFlag, data->Distance, (int)data->isVisible,
+                             EntityRender - LocalRender, EntityOnScr - LocalOnScr);
                     dbgBudget--;
                 }
 
@@ -831,9 +851,12 @@ static void* grsoThreadFunc(void*) {
                     data->StatusPlayer  = getI(pBase + OffsetsAll64::CurrentStates);
                     data->Bone          = GetPlayerBoneGRSO(pBase, cameraView, isTrain, isMetro);
                     data->Weapon        = GetPlayerWeaponGRSO(pBase);
+                    if (dbgBudget > 0 && loopCount % 300 == 0)
+                        grso_log("wpn %s ok=%d id=%d", data->PlayerNameByte, (int)data->Weapon.isWeapon, data->Weapon.id);
                 }
                 // Aim candidate: inside the FOV circle, within max distance, closest to centre
-                if (aimAllowed && !data->isKnocked && !(request.options.ignoreBot && data->isBot)) {
+                // Only players in view (out of cover) are aim candidates
+                if (aimAllowed && !data->isKnocked && data->isVisible && !(request.options.ignoreBot && data->isBot)) {
                     Vec3 tgt = aimTargetPos(pBase, request.options.aimT, isTrain, isMetro);
                     float md = getDistance(MyPos, tgt);
                     if (selfADS) tgt.Z -= md * 1.3f;   // drop compensation when scoped (reference)

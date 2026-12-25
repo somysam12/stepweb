@@ -189,7 +189,7 @@ public class OverlayService extends Service {
         private final Paint pSkel    = mk(Color.WHITE, 1.5f, false);
         private final Paint pBox     = mk(Color.GREEN, 1.5f, false);
         private final Paint pBoxFill = mk(Color.GREEN, 0f,   true);
-        private final Paint pHeadDot = mk(Color.YELLOW, 0f,  true);
+        private final Paint pHeadDot = mk(Color.YELLOW, 1.5f, false);   // ring only, not filled
         private final Paint pHpBg    = mk(Color.argb(150, 0, 0, 0), 0f, true);
         private final Paint pHpFill  = mk(Color.GREEN, 0f,   true);
         private final Paint pHpOut   = mk(Color.BLACK, 1.5f, false);
@@ -241,7 +241,7 @@ public class OverlayService extends Service {
                 case 101006: return "AUG A3";
                 case 101007: return "QBZ";
                 case 101008: return "M762";
-                default:     return "";
+                default:     return id > 0 ? "ID " + id : "";   // unknown gun: show the ID until it is mapped
             }
         }
 
@@ -326,8 +326,10 @@ public class OverlayService extends Service {
                     c.drawRect(boxL, boxT, boxR, boxB, pBoxFill);
                     c.drawRect(boxL, boxT, boxR, boxB, pBox);
                 }
-                if (showHeadDot)
-                    c.drawCircle(hx, hy, 3.5f * density, pHeadDot);
+                if (showHeadDot) {
+                    pHeadDot.setStrokeWidth(1.5f * density);
+                    c.drawCircle(hx, hy, 4f * density, pHeadDot);
+                }
 
                 // Labels scale with the body size so they stay attached to the head at any distance
                 float ts = Math.max(9f * density, Math.min(18f * density, bh * 0.10f));
