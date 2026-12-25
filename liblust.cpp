@@ -556,10 +556,13 @@ static PlayerWeapon GetPlayerWeaponGRSO(uintptr_t base) {
         if (isValid64(cur)) {
             uintptr_t comp = getA(cur + OffsetsAll64::ShootWeaponEntityComp);
             if (isValid64(comp)) {
-                p.isWeapon = true;
-                p.id   = getI(comp + OffsetsAll64::WeaponId);
-                p.ammo = getI(cur + OffsetsAll64::CurBulletNumInClip);
-                return p;
+                int wid = getI(comp + OffsetsAll64::WeaponId);
+                if (wid >= 100000 && wid < 200000) {       // item IDs are 1xxxxx; anything else is a bad read
+                    p.isWeapon = true;
+                    p.id   = wid;
+                    p.ammo = getI(cur + OffsetsAll64::CurBulletNumInClip);
+                    return p;
+                }
             }
         }
     }
@@ -577,8 +580,10 @@ static PlayerWeapon GetPlayerWeaponGRSO(uintptr_t base) {
         if (getI(addr[i] + OffsetsAll64::DrawShootLineTime) != 2) continue;
         uintptr_t comp = getA(addr[i] + OffsetsAll64::WeaponEntityComp);
         if (!isValid64(comp)) continue;
+        int wid = getI(comp + OffsetsAll64::WeaponId);
+        if (wid < 100000 || wid >= 200000) continue;
         p.isWeapon = true;
-        p.id   = getI(comp + OffsetsAll64::WeaponId);
+        p.id   = wid;
         p.ammo = getI(addr[i] + OffsetsAll64::CurBulletNumInClip);
         break;
     }
@@ -888,9 +893,8 @@ static void* grsoThreadFunc(void*) {
                     if (dbgBudget > 0 && loopCount % 300 == 0)
                         grso_log("wpn %s ok=%d id=%d", data->PlayerNameByte, (int)data->Weapon.isWeapon, data->Weapon.id);
                 }
-                // Aim candidate: inside the FOV circle, within max distance, closest to centre
-                // Only players in view (out of cover) are aim candidates
-                if (aimAllowed && !data->isKnocked && data->isVisible && !(request.options.ignoreBot && data->isBot)) {
+                // Aim candidate: inside the FOV, within max distance, closest to the crosshair (no cover check)
+                if (aimAllowed && !data->isKnocked && !(request.options.ignoreBot && data->isBot)) {
                     Vec3 tgt = aimTargetPos(pBase, request.options.aimT, isTrain, isMetro);
                     float md = getDistance(MyPos, tgt);
                     if (selfADS) tgt.Z -= md * 1.3f;   // drop compensation when scoped (reference)

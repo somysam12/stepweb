@@ -232,22 +232,73 @@ public class OverlayService extends Service {
 
         // Weapon name from the player's weapon item ID (Zyrox Items table)
         static String weaponName(int id) {
+            // Weapon item IDs from the reference item table (javadwoz). Unknown IDs show as "ID n".
+            if (id < 100000 || id >= 200000) return "";
             switch (id) {
                 case 101001: return "AKM";
                 case 101002: return "M16A4";
                 case 101003: return "SCAR-L";
                 case 101004: return "M416";
                 case 101005: return "Groza";
-                case 101006: return "AUG A3";
+                case 101006: return "AUG";
                 case 101007: return "QBZ";
                 case 101008: return "M762";
-                default:     return id > 0 ? "ID " + id : "";   // unknown gun: show the ID until it is mapped
+                case 101009: return "Mk47";
+                case 101010: return "G36C";
+                case 101012: return "Honey Badger";
+                case 101100: return "FAMAS";
+                case 101101: return "ASM AR";
+                case 101102: return "ACE32";
+                case 102001: return "UZI";
+                case 102002: return "UMP";
+                case 102003: return "Vector";
+                case 102004: return "ThommyGun";
+                case 102005: return "Bizon";
+                case 102007: return "MP5K";
+                case 102105: return "P90";
+                case 103001: return "Kar98k";
+                case 103002: return "M24";
+                case 103003: return "AWM";
+                case 103004: return "SKS";
+                case 103005: return "VSS";
+                case 103006: return "Mini14";
+                case 103007: return "Mk14";
+                case 103008: return "Win94";
+                case 103009: return "SLR";
+                case 103010: return "QBU";
+                case 103011: return "Mosin";
+                case 103012: return "Lynx AMR";
+                case 103100: return "Mk12";
+                case 104001: return "S686";
+                case 104002: return "S1897";
+                case 104003: return "S12K";
+                case 104004: return "DBS";
+                case 104101: return "M1014";
+                case 104102: return "NS2000";
+                case 105001: return "M249";
+                case 105002: return "DP28";
+                case 105010: return "MG3";
+                case 106001: return "P92";
+                case 106002: return "P1911";
+                case 106003: return "R1895";
+                case 106004: return "P18C";
+                case 106005: return "R45";
+                case 106006: return "Sawed Off";
+                case 106008: return "Scorpion";
+                case 106010: return "Desert Eagle";
+                case 107001: return "Crossbow";
+                case 108001: return "Machete";
+                case 108002: return "Crowbar";
+                case 108003: return "Sickle";
+                case 108004: return "Panci";
+                case 108005: return "Knife";
+                default:     return "ID " + id;
             }
         }
 
+        // Enemy green, bot white. No cover colouring: the game gives no reliable cover signal.
         private static int lineColor(boolean bot, boolean visible) {
-            if (bot) return visible ? COL_BOT_VIS : COL_BOT_HID;
-            return visible ? COL_ENEMY_VIS : COL_ENEMY_HID;
+            return bot ? COL_BOT_VIS : COL_ENEMY_VIS;
         }
 
         @Override protected void onDraw(Canvas c) {
@@ -318,8 +369,8 @@ public class OverlayService extends Service {
                     float[] b = getBones(i);
                     if (b != null && b.length == 34) drawSkel(c, b, col);
                 }
-                // Green box while visible (out of cover), red while hidden (in cover); translucent fill of the same colour
-                int boxCol = vis ? Color.GREEN : Color.RED;
+                // Enemy green, bot white; translucent fill of the same colour
+                int boxCol = bot ? Color.WHITE : Color.GREEN;
                 pBox.setColor(boxCol);
                 pBoxFill.setColor(Color.argb(55, Color.red(boxCol), Color.green(boxCol), Color.blue(boxCol)));
                 if (showBox) {
@@ -349,8 +400,7 @@ public class OverlayService extends Service {
                 float nameY = hpTop - 3f * density;
                 if (showName) {
                     String label = (i + 1) + ": " + englishName(getPlayerName(i), bot);
-                    // Enemy name follows the cover state too: green in view, red in cover (bots stay white)
-                    pText.setColor(bot ? Color.WHITE : (vis ? Color.GREEN : Color.RED));
+                    pText.setColor(bot ? Color.WHITE : Color.GREEN);
                     c.drawText(label, hx, nameY, pText);
                 }
                 if (showWeapon) {
@@ -402,13 +452,12 @@ public class OverlayService extends Service {
 
         // Names from the game can be Chinese (training bots etc). Show English instead.
         private static String englishName(String n, boolean bot) {
-            if (n == null || n.isEmpty()) return bot ? "BOT" : "?";
+            if (bot) return "Bot";       // bots show only "Bot", never their in-game name
+            if (n == null || n.isEmpty()) return "?";
             boolean cjk = false;
             for (int k = 0; k < n.length(); k++) if (n.charAt(k) >= 0x2E80) { cjk = true; break; }
             if (!cjk) return n;
-            if (n.contains("训练机器人")) return "Training Bot";
-            if (!bot) return n;          // real players keep their own name
-            return "Bot";
+            return n;                    // real players keep their own name
         }
 
         // Vehicle labels, and the grenade ring + warning
