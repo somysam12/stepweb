@@ -597,7 +597,7 @@ static uintptr_t g_losFn = 0;          // UFunction* Engine.Controller.LineOfSig
 static bool      g_losReady = false;
 static const int kProcessEventIdx = 76;
 static const uintptr_t kUFnFlagsOff = 0x88;      // UFunction::FunctionFlags (first UFunction field)
-static const uintptr_t kUFnParmsSizeOff = 0x8C;  // UFunction::ParmsSize
+static const uintptr_t kUFnParmsSizeOff = 0x8E;  // UFunction::ParmsSize (int16), after NumParms (int8) at 0x8C
 
 // True when the camera (controller view point) has a clear line to the actor, with alternate checks
 // (several points on the body), i.e. the player is not behind cover. ViewPoint zero = controller eyes.
@@ -662,12 +662,13 @@ static void probeGUObjectArray(uintptr_t libBase, uintptr_t gname) {
     if (fnCount == 1 && isValid64(fnObj)) {
         pe    = getA(getA(fnObj) + kProcessEventIdx * 8);
         flags = (uint32_t)getI(fnObj + kUFnFlagsOff);
-        parms = (uint32_t)getI(fnObj + kUFnParmsSizeOff);
+        parms = (uint32_t)(getI(fnObj + kUFnParmsSizeOff) & 0xFFFF);
     }
     bool peOk = pe > libBase && pe < libBase + 0x10000000;
     grso_log("probe PE slot=0x%lx inLib=%d UFunction flags=0x%x parmsSize=%u", (unsigned long)pe, (int)peOk,
              flags, parms);
-    bool ready = classCount > 1000 && fnCount == 1 && peOk && parms >= 16 && parms <= 64;
+    // Our params struct is 22 bytes (Other 8 + ViewPoint 12 + bAlternateChecks 1 + ReturnValue 1)
+    bool ready = classCount > 1000 && fnCount == 1 && peOk && parms >= 22 && parms <= 64;
     if (ready) { g_losFn = fnObj; g_losReady = true; }
     grso_log("probe RESULT: %s", ready ? "OK (LOS enabled for aim)" : "NOT VALID (LOS disabled, aim idle)");
 }
