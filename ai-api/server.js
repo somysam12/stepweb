@@ -1,5 +1,7 @@
 const http = require("http");
 const crypto = require("crypto");
+const fs = require("fs");
+const path = require("path");
 
 const OLLAMA_HOST = process.env.OLLAMA_HOST || "http://127.0.0.1:11434";
 const PORT = process.env.AI_API_PORT || 3000;
@@ -38,9 +40,30 @@ const server = http.createServer(async (req, res) => {
   }
 
   // Health check
-  if (req.url === "/" || req.url === "/health") {
+  if (req.url === "/health") {
     res.writeHead(200, { "Content-Type": "application/json" });
     return res.end(JSON.stringify({ status: "ok", model: "qwen3-abliterated-8b" }));
+  }
+
+  // Serve chat UI static files
+  const CHAT_DIR = path.join(__dirname, "chat-ui");
+  if (req.method === "GET" && !req.url.startsWith("/v1")) {
+    const mimeTypes = { ".html": "text/html", ".js": "application/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".png": "image/png", ".ico": "image/x-icon", ".woff2": "font/woff2" };
+    let filePath = path.join(CHAT_DIR, req.url === "/" ? "index.html" : req.url);
+    if (!filePath.startsWith(CHAT_DIR)) { res.writeHead(403); return res.end(); }
+    try {
+      const data = fs.readFileSync(filePath);
+      const ext = path.extname(filePath);
+      res.writeHead(200, { "Content-Type": mimeTypes[ext] || "application/octet-stream" });
+      return res.end(data);
+    } catch {
+      // SPA fallback
+      try {
+        const data = fs.readFileSync(path.join(CHAT_DIR, "index.html"));
+        res.writeHead(200, { "Content-Type": "text/html" });
+        return res.end(data);
+      } catch { /* fall through to API */ }
+    }
   }
 
   // All other endpoints require auth
