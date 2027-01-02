@@ -1,0 +1,7 @@
+-keep class com.mundo.** {*; }
+-keep class com.mundo.jnihook.** {*; }
+-keep class black.** {*; }
+-keep class android.** {*; }
+-keep class com.android.** {*; }
+-keep class net_62v.external.** { *; }
+-keep class net_62v.** { *; }
